@@ -1,0 +1,106 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="app-version" content="v5.1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2979ff">
+<title>登录 · 怪兽商城 AI 值守台</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--ac:#2979ff;--acbg:#ecf5ff;--tx:#303133;--tx2:#606266;--tx3:#909399;--bd:#e5e5e5;--dn:#fa3534}
+*{box-sizing:border-box;-webkit-text-size-adjust:100%}
+html,body{margin:0;height:100%}
+body{background:#fff;color:var(--tx);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{display:flex;min-height:100vh}
+.left{width:44%;background:var(--ac);color:#fff;padding:56px 52px;display:flex;flex-direction:column;justify-content:space-between}
+.logo{width:38px;height:38px;border-radius:9px;background:rgba(255,255,255,.18);display:flex;align-items:center;justify-content:center;font-size:17px;font-weight:600}
+.left h1{margin:0 0 10px;font-size:27px;font-weight:600;letter-spacing:-.4px}
+.left .sub{font-size:15px;color:rgba(255,255,255,.82);max-width:420px}
+.left .pts{margin-top:34px;display:flex;flex-direction:column;gap:14px}
+.pt{display:flex;gap:11px;align-items:flex-start;font-size:14px;color:rgba(255,255,255,.92)}
+.pt i{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.85);margin-top:9px;flex:0 0 6px}
+.foot{font-size:12px;color:rgba(255,255,255,.6)}
+.right{flex:1;display:flex;align-items:center;justify-content:center;padding:40px 24px}
+.form{width:100%;max-width:340px}
+.form h2{margin:0 0 4px;font-size:20px;font-weight:600}
+.form .tip{color:var(--tx3);font-size:13px;margin-bottom:26px}
+label{display:block;font-size:13px;color:var(--tx2);margin:0 0 6px}
+input{width:100%;height:44px;padding:0 12px;font-size:14px;border:1px solid var(--bd);border-radius:8px;outline:0;background:#fff;color:var(--tx)}
+input:focus{border-color:var(--ac);box-shadow:0 0 0 3px rgba(41,121,255,.12)}
+.fld{margin-bottom:16px}
+button{width:100%;height:44px;border:0;border-radius:8px;background:var(--ac);color:#fff;font-size:15px;font-weight:500;cursor:pointer;margin-top:6px}
+button:hover{background:#1f6fe8}
+button:active{transform:scale(.995)}
+button:disabled{background:#a8c7ff;cursor:not-allowed}
+.err{background:#fef0ef;border:1px solid #fbd3d2;color:var(--dn);font-size:13px;border-radius:8px;padding:10px 12px;margin-bottom:14px;display:none}
+.err.on{display:block}
+.hint{margin-top:22px;font-size:12px;color:var(--tx3);line-height:1.7}
+@media(max-width:899px){
+  .wrap{flex-direction:column}
+  .left{width:100%;padding:36px 22px 30px}
+  .left h1{font-size:22px}
+  .left .pts{gap:10px;margin-top:22px}
+  .right{padding:30px 22px 60px;align-items:flex-start}
+  .form{max-width:none}
+}
+</style></head><body>
+<div class="wrap">
+  <div class="left">
+    <div>
+      <div class="logo">怪</div>
+      <h1 style="margin-top:26px">怪兽商城 · AI 值守台</h1>
+      <div class="sub">AI 先答一轮，你只处理它拿不准的。客户问价、查单、售后，都有据可依。</div>
+      <div class="pts">
+        <div class="pt"><i></i><span>待办置顶：转人工、静默超时、待确认工单按等待时长排队</span></div>
+        <div class="pt"><i></i><span>AI 教练：直接和它聊售后，聊完一键沉淀成知识或话术</span></div>
+        <div class="pt"><i></i><span>价格按客户会员等级取，不报成本价，不凭印象编</span></div>
+      </div>
+    </div>
+    <div class="foot">monshop.cn · 仅限管理员登录</div>
+  </div>
+  <div class="right">
+    <!-- ⚠️ onsubmit 必须写成 "doLogin();return false;"：doLogin 是 async，返回的是 Promise（真值），
+         写成 "return doLogin()" 挡不住原生提交，浏览器会再发一次 GET /login? 去和 location 跳转抢，
+         谁先到谁赢 —— 这就是"有时登得上、有时被弹回登录页"的根因。 -->
+    <form class="form" onsubmit="doLogin();return false;">
+      <h2>登录</h2>
+      <div class="tip">请使用值守台管理员账号登录</div>
+      <div class="err" id="err"></div>
+      <div class="fld"><label>账号</label><input id="u" autocomplete="username" placeholder="请输入账号"></div>
+      <div class="fld"><label>密码</label><input id="p" type="password" autocomplete="current-password" placeholder="请输入密码"></div>
+      <button id="btn" type="submit">登 录</button>
+      <div class="hint">登录状态保留 12 小时。<br>忘记密码需在服务器上重置，联系技术人员处理。</div>
+    </form>
+  </div>
+</div>
+<script>
+function S(x){return String(x==null?'':x);}
+(function(){try{fetch('/api/session').then(function(r){return r.ok?r.json():null;}).then(function(d){
+  if(d&&d.user)location.replace('/');}).catch(function(){});}catch(e){}})();
+/* __lgBusy：回车连击/双击登录会并发发好几次请求，第一个成功后页面就在跳了，
+   后面的请求还在路上会把按钮解锁、把错误条刷出来，看起来像"登录失败"。 */
+var __lgBusy=false;
+async function doLogin(){
+ var u=document.getElementById('u').value.trim();
+ var p=document.getElementById('p').value;
+ var e=document.getElementById('err'),b=document.getElementById('btn');
+ if(__lgBusy)return false;
+ if(!u||!p){e.textContent='请输入账号和密码';e.className='err on';return false;}
+ __lgBusy=true;
+ b.disabled=true;b.textContent='登录中…';e.className='err';
+ try{
+  var r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({user:u,pass:p})});
+  var d=await r.json();
+  /* 用 replace 不用 href：登录页不该留在历史里，否则成功后按返回键又回到登录页，
+     而此时 Cookie 还在 → 登录页探测到已登录又 replace 回 /，来回横跳看着像"登不上"。 */
+  if(d&&d.ok){location.replace('/');return false;}
+  /* 带上实际提交的账号：浏览器自动填充填进旧密码时，一眼就能看出是填错了而不是系统坏了。 */
+  e.textContent=((d&&d.detail)||'账号或密码错误')+(u?'（提交账号：'+u+'）':'');
+  e.className='err on';
+  b.disabled=false;b.textContent='登 录';__lgBusy=false;
+  try{document.getElementById('p').select();}catch(x){}
+ }catch(err){
+  e.textContent='登录失败：'+err;e.className='err on';
+  b.disabled=false;b.textContent='登 录';__lgBusy=false;
+ }
+ return false;}
+</script></body></html>

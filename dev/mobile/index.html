@@ -1,0 +1,1617 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-th="console">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1b2d">
+<title>怪兽值守台 · 手机指挥台</title>
+<style id="token-safety">
+/* 安全网：仅 /static/ 失效时兜底。取值=浅色固定值，禁止手改。
+   由 dev/_gen_tokens_css.py 一并产出，改动请改脚本后重生成粘贴。 */
+:root{
+  --bg:#f5f7fa; --surface:#ffffff; --bd:#e5e5e5;
+  --tx:#303133; --tx0:#111827;
+  --ac:#2979ff; --ac-strong:#1d4ed8;
+  --ok:#19be6b; --wn:#f29100; --dn:#fa3534;
+  --r:12px;
+  --ff:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","MiSans","Segoe UI",system-ui,sans-serif;
+}
+</style>
+<link rel="stylesheet" href="/m/static/tokens.mobile.css">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{font-size:16px}
+body{
+  font-family:var(--ff); background:var(--bg); color:var(--tx);
+  min-height:100dvh; overscroll-behavior-y:none;
+  transition:background .3s var(--ease),color .3s var(--ease);
+}
+button{font-family:inherit;border:none;background:none;cursor:pointer;color:inherit}
+input,textarea{font-family:inherit}
+.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+
+/* ---------- 登录 ---------- */
+#login{
+  position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;
+  background:var(--top-bg);color:var(--top-tx);
+  padding:max(env(safe-area-inset-top),24px) 24px max(env(safe-area-inset-bottom),24px);
+  transition:transform .45s var(--ease),opacity .45s var(--ease);
+}
+#login.gone{transform:translateY(-12px);opacity:0;pointer-events:none}
+.brand{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}
+.brand svg{width:76px;height:76px}
+.brand h1{font-size:1.5rem;font-weight:600;letter-spacing:.02em}
+.brand p{font-size:.8rem;color:var(--top-sub);letter-spacing:.14em}
+.login-form{display:flex;flex-direction:column;gap:12px}
+.login-form input{
+  height:50px;border-radius:var(--r);padding:0 16px;font-size:1rem;
+  border:1px solid var(--top-bd);background:rgba(255,255,255,.06);color:var(--top-tx);
+  transition:border-color .2s,background .2s;
+}
+[data-th="light"] .login-form input{background:#f5f6f8}
+.login-form input::placeholder{color:var(--top-sub)}
+.login-form input:focus{outline:none;border-color:var(--ac);background:rgba(41,121,255,.08)}
+.btn-primary{
+  height:50px;border-radius:var(--r);background:var(--ac);color:#fff;
+  font-size:1rem;font-weight:500;letter-spacing:.04em;
+  transition:transform .15s var(--ease),filter .15s;
+}
+.btn-primary:active{transform:scale(.98);filter:brightness(.92)}
+.btn-ghost{
+  height:46px;border-radius:var(--r);border:1px solid var(--top-bd);
+  color:var(--top-sub);font-size:.85rem;transition:border-color .2s,color .2s;
+}
+.btn-ghost:active{border-color:var(--ac);color:var(--ac)}
+.login-tip{margin-top:14px;text-align:center;font-size:.72rem;color:var(--top-sub);line-height:1.7}
+.login-tip b{color:var(--ac);font-weight:500}
+
+/* ---------- 主框架 ---------- */
+#main{display:none;flex-direction:column;min-height:100dvh}
+#main.on{display:flex}
+header{
+  position:sticky;top:0;z-index:30;height:var(--top-h);
+  display:flex;align-items:center;gap:10px;padding:0 16px;
+  background:var(--top-bg);color:var(--top-tx);
+  padding-top:env(safe-area-inset-top);
+  box-shadow:var(--sh-up);
+}
+header .tt{font-size:1.05rem;font-weight:600;flex:1;letter-spacing:.02em;min-width:0}
+header .sub{font-size:.68rem;color:var(--top-sub);display:block;font-weight:400;margin-top:1px}
+.icon-btn{
+  width:40px;height:40px;border-radius:var(--r-sm);display:grid;place-items:center;
+  color:var(--top-sub);transition:background .2s,color .2s;flex:none;
+}
+.icon-btn:active{background:rgba(128,128,128,.18);color:var(--top-tx)}
+.icon-btn svg{width:20px;height:20px}
+.dot-live{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:5px;vertical-align:1px;box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 22%,transparent)}
+.dot-live.wn{background:var(--wn);box-shadow:0 0 0 3px color-mix(in srgb,var(--wn) 22%,transparent)}
+.dot-live.dn{background:var(--dn);box-shadow:0 0 0 3px color-mix(in srgb,var(--dn) 22%,transparent)}
+
+#views{flex:1;padding:14px 14px calc(var(--tab-h) + env(safe-area-inset-bottom) + 16px);max-width:var(--cw);width:100%;margin:0 auto}
+.view{display:none;animation:fadein .3s var(--ease)}
+.view.on{display:block}
+@keyframes fadein{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* ---------- 卡片通用 ---------- */
+.sec-head{display:flex;align-items:baseline;justify-content:space-between;margin:6px 2px 12px}
+.sec-head h2{font-size:.95rem;font-weight:600}
+.sec-head span{font-size:.72rem;color:var(--tx3)}
+.card{
+  position:relative;background:var(--surface);border-radius:var(--r);
+  box-shadow:var(--sh);margin-bottom:12px;overflow:hidden;
+  border:1px solid var(--bd2);
+  transition:transform .15s var(--ease);
+}
+.card:active{transform:scale(.985)}
+.card .band{position:absolute;left:0;top:0;bottom:0;width:4px}
+.card .body{padding:14px 14px 12px 18px}
+.row1{display:flex;align-items:flex-start;gap:10px}
+.wait{flex:1}
+.wait .lab{font-size:.66rem;color:var(--tx3);letter-spacing:.06em}
+.wait .val{font-size:1.45rem;font-weight:600;line-height:1.15;margin-top:1px}
+.wait .val small{font-size:.72rem;font-weight:400;color:var(--tx2);margin-left:3px}
+.stage{
+  font-size:.66rem;font-weight:500;padding:3px 9px;border-radius:var(--r-pill);
+  border:1px solid;white-space:nowrap;margin-top:3px;flex:none;
+}
+.stage.s1{color:var(--ac);background:var(--acbg);border-color:var(--acbd)}
+.stage.s2{color:var(--wntx);background:var(--wnbg);border-color:color-mix(in srgb,var(--wn) 35%,transparent)}
+.stage.s3{color:var(--dntx);background:var(--dnbg);border-color:var(--dnbd)}
+.stage.s4{color:#fff;background:var(--dn);border-color:var(--dn)}
+/* 等待时长降级条：整屏条目的 waited_min 全是 0/缺失时提示，避免老板把「读不到」当成「刚进来」 */
+.wtbar{display:flex;align-items:flex-start;padding:9px 12px;margin-bottom:12px;border-radius:var(--r-sm);
+  font-size:.78rem;line-height:1.6;background:var(--wnbg);color:var(--wntx);
+  border:1px solid color-mix(in srgb,var(--wn) 35%,transparent)}
+.uid{font-size:.78rem;color:var(--tx2);margin-top:8px}
+.uid b{color:var(--tx0);font-weight:600;letter-spacing:.02em}
+.quote{
+  margin-top:8px;font-size:.82rem;line-height:1.55;color:var(--tx);
+  background:var(--surface2);border-left:2px solid var(--bd);
+  padding:8px 10px;border-radius:0 var(--r-sm) var(--r-sm) 0;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+}
+.meta{margin-top:8px;font-size:.68rem;color:var(--tx3);display:flex;gap:10px;flex-wrap:wrap}
+.meta i{font-style:normal}
+.meta i.fd{color:var(--wn);font-weight:700}
+.ops{display:flex;gap:8px;margin-top:10px}
+.ops button{
+  flex:1;height:42px;border-radius:var(--r-sm);font-size:.82rem;font-weight:500;
+  border:1px solid var(--bd);color:var(--tx2);background:var(--surface);
+  transition:transform .12s var(--ease),border-color .15s,color .15s;
+}
+.ops button:active{transform:scale(.97)}
+.ops .go{background:var(--ac);border-color:var(--ac);color:#fff}
+.ops .go:active{filter:brightness(.92)}
+.ops .dg{background:var(--dn);border-color:var(--dn);color:#fff}
+.ops .wn{background:var(--wn);border-color:var(--wn);color:#fff}
+.pills{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.pill{font-size:.62rem;padding:2px 8px;border-radius:var(--r-pill);font-weight:500;border:1px solid var(--bd);color:var(--tx2);white-space:nowrap}
+.pill.ac{color:var(--ac);background:var(--acbg);border-color:var(--acbd)}
+.pill.wn{color:var(--wntx);background:var(--wnbg);border-color:color-mix(in srgb,var(--wn) 35%,transparent)}
+.pill.dn{color:var(--dntx);background:var(--dnbg);border-color:var(--dnbd)}
+.pill.ok{color:var(--oktx);background:var(--okbg);border-color:var(--okbd)}
+.ttl{font-size:.88rem;font-weight:600;line-height:1.45;flex:1;min-width:0;word-break:break-all}
+.sub-quote{
+  margin-top:8px;font-size:.78rem;line-height:1.5;color:var(--tx2);
+  background:var(--surface2);border-left:2px solid var(--bd);
+  padding:8px 10px;border-radius:0 var(--r-sm) var(--r-sm) 0;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.sub-quote .lab{display:block;font-size:.62rem;color:var(--tx3);margin-bottom:2px}
+
+/* ---------- 骨架屏 ---------- */
+.sk{background:var(--surface);border-radius:var(--r);box-shadow:var(--sh);margin-bottom:12px;padding:16px 18px;border:1px solid var(--bd2)}
+.sk i{display:block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--bd2),color-mix(in srgb,var(--bd) 60%,transparent),var(--bd2));background-size:200% 100%;animation:sh 1.2s infinite;margin-bottom:10px}
+.sk i:nth-child(1){width:38%;height:22px}
+.sk i:nth-child(2){width:64%}
+.sk i:nth-child(3){width:82%}
+@keyframes sh{from{background-position:200% 0}to{background-position:-200% 0}}
+
+/* ---------- 空状态 ---------- */
+.empty{text-align:center;padding:56px 24px;color:var(--tx3)}
+.empty svg{width:60px;height:60px;opacity:.5;margin-bottom:14px}
+.empty p{font-size:.85rem;line-height:1.8}
+.empty b{display:block;color:var(--tx2);font-size:.95rem;font-weight:500;margin-bottom:4px}
+
+/* ---------- segmented（处理 tab） ---------- */
+.seg{display:flex;background:var(--surface2);border:1px solid var(--bd2);border-radius:var(--r);padding:3px;gap:2px;margin-bottom:12px}
+.seg button{
+  flex:1;height:38px;border-radius:var(--r-sm);font-size:.76rem;color:var(--tx2);
+  display:flex;align-items:center;justify-content:center;gap:5px;
+  transition:background .2s,color .2s;min-width:0;
+}
+.seg button.on{background:var(--surface);color:var(--tx0);font-weight:600;box-shadow:var(--sh)}
+.seg .cnt{
+  font-size:.58rem;background:var(--dn);color:#fff;border-radius:var(--r-pill);
+  padding:0 5px;line-height:15px;font-weight:500;flex:none;
+}
+.seg button.on .cnt{background:var(--ac)}
+
+/* ---------- 告警流 ---------- */
+.ev{display:flex;gap:12px;padding:13px 4px;border-bottom:1px solid var(--bd2)}
+.ev:last-child{border-bottom:none}
+.ev .pip{flex:none;width:9px;height:9px;border-radius:50%;margin-top:6px}
+.ev.L2 .pip{background:var(--wn);box-shadow:0 0 0 3px color-mix(in srgb,var(--wn) 20%,transparent)}
+.ev.L3 .pip{background:var(--dn);box-shadow:0 0 0 3px color-mix(in srgb,var(--dn) 20%,transparent)}
+.ev .c{flex:1;min-width:0}
+.ev .t{font-size:.7rem;color:var(--tx3);display:flex;justify-content:space-between;gap:8px}
+.ev .h{font-size:.85rem;font-weight:500;margin-top:3px}
+.ev .d{font-size:.75rem;color:var(--tx2);margin-top:3px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tag{font-size:.62rem;padding:1px 7px;border-radius:var(--r-pill);font-weight:500;flex:none}
+.tag.l2{color:var(--wntx);background:var(--wnbg)}
+.tag.l3{color:var(--dntx);background:var(--dnbg)}
+
+/* ---------- 状态页 ---------- */
+.stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.stat{background:var(--surface);border:1px solid var(--bd2);border-radius:var(--r);padding:13px 14px;box-shadow:var(--sh)}
+.stat .k{font-size:.68rem;color:var(--tx3)}
+.stat .v{font-size:1.25rem;font-weight:600;margin-top:3px}
+.stat .v.ok{color:var(--ok)}.stat .v.wn{color:var(--wn)}.stat .v.dn{color:var(--dn)}
+.svc{background:var(--surface);border:1px solid var(--bd2);border-radius:var(--r);box-shadow:var(--sh);margin-bottom:14px;overflow:hidden}
+.svc .row{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--bd2);font-size:.82rem}
+.svc .row:last-child{border-bottom:none}
+.svc .row .n{flex:1}
+.svc .row .s{font-size:.72rem;color:var(--ok);font-weight:500}
+.svc .row .s.wn{color:var(--wn)}
+.svc .row .s.dn{color:var(--dn)}
+.halt{
+  width:100%;height:56px;border-radius:var(--r);font-size:1rem;font-weight:600;letter-spacing:.08em;
+  background:var(--dn);color:#fff;box-shadow:var(--sh);
+  transition:transform .15s var(--ease),filter .15s;
+}
+.halt:active{transform:scale(.98);filter:brightness(.92)}
+.halt.on{background:var(--ok)}
+
+/* ---------- 我的 ---------- */
+.menu{background:var(--surface);border:1px solid var(--bd2);border-radius:var(--r);box-shadow:var(--sh);overflow:hidden;margin-bottom:14px}
+.menu .row{display:flex;align-items:center;gap:10px;padding:14px;border-bottom:1px solid var(--bd2);font-size:.85rem;width:100%;text-align:left}
+.menu .row:last-child{border-bottom:none}
+.menu .row .n{flex:1}
+.menu .row .x{font-size:.72rem;color:var(--tx3);text-align:right}
+.menu .row:active{background:var(--surface2)}
+.lockrow .lockx{display:inline-flex;align-items:center;gap:6px}
+.lockdot{width:7px;height:7px;border-radius:50%;display:inline-block;background:var(--tx3)}
+.lockdot.ok{background:var(--ok)}
+.lockdot.wn{background:var(--wn)}
+.locksubrow{padding-top:0!important;border-bottom:none}
+.locktxt{font-size:.68rem;color:var(--tx3)}
+.theme-pick{display:flex;gap:8px;padding:12px 14px}
+.theme-pick button{
+  flex:1;height:44px;border-radius:var(--r-sm);border:1.5px solid var(--bd);
+  font-size:.75rem;color:var(--tx2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  transition:border-color .15s,color .15s;
+}
+.theme-pick button.on{border-color:var(--ac);color:var(--ac)}
+.theme-pick .sw{width:16px;height:16px;border-radius:50%;border:1px solid var(--bd)}
+.sw.c{background:linear-gradient(135deg,#0f1b2d 50%,#f5f7fa 50%)}
+.sw.l{background:#f5f7fa}
+.sw.d{background:#0b1220}
+
+/* ---------- 底部 tab ---------- */
+nav{
+  position:fixed;left:0;right:0;bottom:0;z-index:40;
+  height:calc(var(--tab-h) + env(safe-area-inset-bottom));
+  padding-bottom:env(safe-area-inset-bottom);
+  background:var(--tab-bg);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  border-top:1px solid var(--bd2);display:flex;
+}
+nav button{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  color:var(--tab-tx);font-size:.66rem;transition:color .2s;position:relative;
+}
+nav button.on{color:var(--tab-on)}
+nav svg{width:22px;height:22px}
+nav .badge{
+  position:absolute;top:6px;left:calc(50% + 8px);min-width:16px;height:16px;border-radius:var(--r-pill);
+  background:var(--dn);color:#fff;font-size:.6rem;display:grid;place-items:center;padding:0 4px;font-weight:500;
+}
+
+/* ---------- 对话全屏 ---------- */
+#chat{
+  position:fixed;inset:0;z-index:55;background:var(--bg);display:none;
+  flex-direction:column;padding-top:env(safe-area-inset-top);
+}
+#chat.on{display:flex;animation:pushin .32s var(--ease)}
+@keyframes pushin{from{transform:translateX(24px);opacity:.4}to{transform:none;opacity:1}}
+#chat header{box-shadow:none;border-bottom:1px solid var(--top-bd)}
+#chat header .tt{font-size:.95rem}
+.chat-info{
+  display:flex;align-items:center;gap:8px;padding:9px 14px;
+  background:var(--surface);border-bottom:1px solid var(--bd2);
+  font-size:.72rem;color:var(--tx2);flex-wrap:wrap;
+}
+.chat-info .w{font-weight:600;color:var(--tx0)}
+.chat-info .sp{flex:1}
+/* 档案速览条（P2-3 出门优化）：昵称/等级/消费/单数 一行摆完，右侧「档案」展开详情 */
+.ci-prof{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%}
+.ci-prof .nm{font-weight:600;color:var(--tx0)}
+.ci-prof .tag{font-size:.68rem;padding:1px 7px;border-radius:var(--r-pill);background:var(--bg3);color:var(--tx2)}
+.ci-prof .tag.ok{background:var(--ok-bg);color:var(--ok-tx)}
+.ci-prof .tag.wn{background:var(--wn-bg);color:var(--wn-tx)}
+.ci-prof .num{font-weight:600;color:var(--tx0);font-variant-numeric:tabular-nums}
+.ci-prof .more{margin-left:auto;flex:none}
+/* 档案弹层（底部抽屉，复用 sheet 形态） */
+#prof{position:fixed;inset:0;z-index:60;display:none;flex-direction:column;justify-content:flex-end;background:rgba(0,0,0,.4)}
+#prof.on{display:flex}
+#prof .card{background:var(--surface);border-radius:16px 16px 0 0;max-height:86vh;overflow-y:auto;padding:16px 14px calc(16px + env(safe-area-inset-bottom))}
+#prof h3{margin:0 0 4px;font-size:1rem}
+#prof .p-sub{color:var(--tx3);font-size:.75rem;margin-bottom:12px}
+#prof .p-kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:.82rem;margin:10px 0}
+#prof .p-kv span:nth-child(odd){color:var(--tx3);white-space:nowrap}
+#prof .p-kv span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
+#prof .p-ttl{font-size:.78rem;font-weight:600;color:var(--tx2);margin:14px 0 6px;border-top:1px solid var(--bd2);padding-top:12px}
+#prof .ord{display:flex;gap:8px;align-items:baseline;padding:7px 0;border-bottom:1px dashed var(--bd2);font-size:.78rem}
+#prof .ord .o1{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#prof .ord .o2{color:var(--tx3);white-space:nowrap;font-variant-numeric:tabular-nums}
+#prof .p-acts{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+#prof .p-acts .mini-btn{flex:1;min-width:88px;text-align:center}
+/* 搜索（work tab 顶部） */
+.wsearch{display:flex;gap:8px;padding:0 14px 10px}
+.wsearch input{flex:1;height:38px;border-radius:var(--r-pill);border:1px solid var(--bd);background:var(--surface);padding:0 14px;font-size:.85rem;color:var(--tx0)}
+.wsearch .mini-btn{height:38px}
+.sres{padding:0 14px}
+.sres .sr{display:flex;gap:8px;align-items:center;padding:9px 0;border-bottom:1px dashed var(--bd2)}
+.sres .sr .u{font-weight:600;color:var(--tx0);font-variant-numeric:tabular-nums}
+.sres .sr .n{color:var(--tx3);font-size:.78rem;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mini-btn{
+  height:32px;padding:0 12px;border-radius:var(--r-pill);font-size:.72rem;font-weight:500;
+  border:1px solid var(--bd);color:var(--tx2);background:var(--surface);flex:none;
+}
+.mini-btn.go{background:var(--ac);border-color:var(--ac);color:#fff}
+.mini-btn.dg{background:var(--dn);border-color:var(--dn);color:#fff}
+#chatMsgs{flex:1;overflow-y:auto;padding:14px 12px 20px;max-width:var(--cw);width:100%;margin:0 auto;-webkit-overflow-scrolling:touch}
+.trow{display:flex;flex-direction:column;margin-bottom:14px}
+.trow.q{align-items:flex-start}
+.trow.a{align-items:flex-end}
+.tbubble{
+  max-width:78%;padding:9px 12px;border-radius:14px;font-size:.86rem;line-height:1.55;
+  word-break:break-word;white-space:pre-wrap;
+}
+.trow.q .tbubble{background:var(--surface);border:1px solid var(--bd2);border-top-left-radius:4px;color:var(--tx)}
+.trow.a .tbubble{background:var(--ac);color:#fff;border-top-right-radius:4px}
+.tmeta{font-size:.62rem;color:var(--tx3);margin-top:4px}
+.msn-img{max-width:200px;max-height:200px;border-radius:10px;display:block;cursor:zoom-in}
+/* ---- 统一输入区 .cbox（与主面板同构；R2-M6） ---- */
+.cbox{display:flex;flex-direction:column;gap:8px}
+.cbox .irow{display:flex}
+.cbox .irow textarea{flex:1;min-height:44px;max-height:120px;resize:none;line-height:1.5;font-size:.88rem}
+.cbox .cbar{display:flex;gap:8px;align-items:center}
+.cbox .cbar .tbar{display:flex;gap:8px;align-items:center;min-width:0}
+.cbox .cbar .tbar .btn{min-height:44px;padding:0 12px;font-size:.78rem;color:var(--tx2)}
+.cbox .cbar .cacts{margin-left:auto;display:flex;gap:8px;align-items:center;flex:0 0 auto}
+.cbox .cacts .btn{min-height:44px;padding:0 20px}
+.cbox .ihint{display:flex;align-items:center;gap:8px;font-size:.68rem;color:var(--tx3)}
+.cbox .ihint .sp{margin-left:auto}
+.cbox .ihint .n{color:var(--tx2)}
+.cbox .ihint .n.warn{color:var(--wn)}
+
+/* 次级按钮皮（指挥台首批 .btn；主按钮实底走 --ac-strong，U3 已落） */
+.btn{min-height:44px;padding:0 12px;border-radius:var(--r-sm);border:1px solid var(--bd);
+     background:var(--surface);color:var(--tx2);font-size:.78rem;display:inline-flex;
+     align-items:center;justify-content:center;transition:background .15s,border-color .15s}
+.btn.pri{background:var(--ac-strong);border-color:var(--ac-strong);color:#fff;font-weight:500}
+.btn.pri:disabled{opacity:.5}
+
+/* 必须连带 id 选择器写：#chatBar 是 id（权重 1,0,0），
+   旧的 display:flex / align-items:flex-end 会顶掉 .cbox 的列布局 */
+#chatBar.cbox{display:flex;flex-direction:column;align-items:stretch;gap:8px;
+  padding:9px 10px calc(9px + env(safe-area-inset-bottom));
+  background:var(--surface);border-top:1px solid var(--bd2);
+  max-width:var(--cw);width:100%;margin:0 auto}
+#chatBar #chatText{margin:0;border:1px solid var(--bd);border-radius:var(--r-sm);
+  padding:11px 12px;background:var(--surface2);color:var(--tx)}
+#chatBar #chatText:focus{border-color:var(--ac);background:var(--surface)}
+
+/* ---------- bottom sheet ---------- */
+#sheet{position:fixed;inset:0;z-index:70;display:none}
+#sheet.on{display:block}
+#sheet .mask{position:absolute;inset:0;background:var(--mask);animation:fadein .25s}
+#sheet .panel{
+  position:absolute;left:0;right:0;bottom:0;background:var(--surface);
+  border-radius:20px 20px 0 0;box-shadow:var(--sh-sheet);
+  padding:22px 20px calc(20px + env(safe-area-inset-bottom));
+  animation:slideup .34s var(--ease);max-width:var(--cw);margin:0 auto;
+}
+@keyframes slideup{from{transform:translateY(60px);opacity:.5}to{transform:none;opacity:1}}
+#sheet h3{font-size:1.02rem;font-weight:600;text-align:center}
+#sheet .desc{font-size:.8rem;color:var(--tx2);text-align:center;margin:10px 0 18px;line-height:1.7}
+#sheet .desc b{color:var(--tx0)}
+#sheet textarea{
+  width:100%;min-height:88px;resize:none;border:1px solid var(--bd);border-radius:var(--r-sm);
+  padding:10px 12px;font-size:.85rem;line-height:1.5;background:var(--surface2);color:var(--tx);margin-bottom:14px;
+}
+#sheet textarea:focus{outline:none;border-color:var(--ac)}
+.sheet-ops{display:flex;gap:12px}
+.sheet-ops button{flex:1;height:52px;border-radius:var(--r);font-size:.95rem;font-weight:500;border:1px solid var(--bd);color:var(--tx2)}
+.sheet-ops .yes{background:var(--ac);border-color:var(--ac);color:#fff}
+.sheet-ops .yes.dg{background:var(--dn);border-color:var(--dn)}
+
+/* ---------- 知识库 sheet ---------- */
+#kbsheet{position:fixed;inset:0;z-index:75;display:none}
+#kbsheet.on{display:block}
+#kbsheet .mask{position:absolute;inset:0;background:var(--mask);animation:fadein .25s}
+#kbsheet .panel{
+  position:absolute;left:0;right:0;bottom:0;background:var(--surface);
+  border-radius:20px 20px 0 0;box-shadow:var(--sh-sheet);
+  padding:18px 16px calc(16px + env(safe-area-inset-bottom));
+  animation:slideup .34s var(--ease);max-width:var(--cw);margin:0 auto;
+  max-height:76dvh;display:flex;flex-direction:column;
+}
+#kbsheet h3{font-size:.95rem;font-weight:600;margin-bottom:12px;display:flex;align-items:center}
+#kbsheet h3 .sp{flex:1}
+#kbsheet h3 .x{font-size:.75rem;color:var(--tx3);padding:6px 10px}
+.kb-search{
+  height:40px;border:1px solid var(--bd);border-radius:var(--r-sm);
+  padding:0 12px;font-size:.85rem;background:var(--surface2);color:var(--tx);width:100%;margin-bottom:6px;
+}
+.kb-search:focus{outline:none;border-color:var(--ac)}
+.kb-list{overflow-y:auto;flex:1}
+.kb-item{padding:11px 4px;border-bottom:1px solid var(--bd2);text-align:left;width:100%}
+.kb-item:last-child{border-bottom:none}
+.kb-item .g{font-size:.62rem;color:var(--ac)}
+.kb-item .t{font-size:.8rem;font-weight:500;margin-top:2px}
+.kb-item .c{font-size:.72rem;color:var(--tx2);margin-top:3px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+/* ---------- toast ---------- */
+#toast{
+  position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:50%;transform:translate(-50%,-80px);
+  z-index:90;background:var(--tx0);color:var(--bg);
+  padding:11px 20px;border-radius:var(--r-pill);font-size:.82rem;font-weight:500;
+  box-shadow:0 8px 24px rgba(0,0,0,.25);transition:transform .4s var(--ease);max-width:86vw;text-align:center;
+}
+#toast.on{transform:translate(-50%,0)}
+#toast.ok{background:var(--ok);color:#fff}
+#toast.err{background:var(--dn);color:#fff}
+
+/* ---------- 主题弹层 ---------- */
+#themepop{
+  position:fixed;top:calc(env(safe-area-inset-top) + var(--top-h) + 6px);right:12px;z-index:45;
+  background:var(--surface);border:1px solid var(--bd);border-radius:var(--r);box-shadow:0 12px 32px rgba(16,24,40,.16);
+  padding:6px;display:none;min-width:150px;
+}
+#themepop.on{display:block;animation:fadein .2s var(--ease)}
+#themepop button{display:flex;align-items:center;gap:9px;width:100%;padding:10px 12px;border-radius:var(--r-sm);font-size:.8rem;color:var(--tx);text-align:left}
+#themepop button:active{background:var(--surface2)}
+#themepop button.on{color:var(--ac);font-weight:500}
+#themepop .sw{width:15px;height:15px;border-radius:50%;border:1px solid var(--bd)}
+
+/* ---------- 图片灯箱 ---------- */
+#lightbox{position:fixed;inset:0;z-index:95;background:rgba(0,0,0,.88);display:none;place-items:center;padding:20px}
+#lightbox.on{display:grid;animation:fadein .2s}
+#lightbox img{max-width:100%;max-height:100%;border-radius:8px}
+/* ---------- 宽屏断点（R2-M2）：只许 min-width:600px 起，<600px 逐像素零回归 ---------- */
+@media(min-width:600px){:root{--cw:var(--cw-wide)}}
+@media(min-width:900px){
+  :root{--cw:var(--cw-wide)}
+  /* .panel 是 position:absolute;bottom:0，margin-bottom:auto / align-self 对它无效 */
+  #sheet.on,#kbsheet.on{display:grid;place-items:center}
+  #sheet .panel,#kbsheet .panel{position:static;width:min(var(--cw),calc(100vw - 48px));
+    border-radius:var(--r);margin:0 auto;max-height:80dvh;animation:fadein .2s var(--ease)}
+}
+/* ---------- 无障碍（U6，与主面板同规格；只加不改，既有 focus 规则保留） ---------- */
+button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--ac);outline-offset:2px;border-radius:var(--r-sm)}
+/* 系统开了「减少动态效果」就压掉全部动画与过渡（slideup/fadein/shimmer/toast）。
+   不删 keyframes 定义，只在时长上归零。放最末尾确保盖住前面声明。 */
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation-duration:.001ms !important;animation-iteration-count:1 !important;
+  transition-duration:.001ms !important;scroll-behavior:auto !important}
+}
+</style>
+</head>
+<body>
+
+<!-- ================= 登录页 ================= -->
+<section id="login">
+  <div class="brand">
+    <svg viewBox="0 0 76 76" fill="none" aria-hidden="true">
+      <path d="M38 10 L48 24 L60 18 L54 34 L68 40 L54 46 L60 62 L48 56 L38 70 L28 56 L16 62 L22 46 L8 40 L22 34 L16 18 L28 24 Z" fill="none" stroke="#2979ff" stroke-width="2.5" stroke-linejoin="round"/>
+      <circle cx="31" cy="38" r="3.2" fill="#2979ff"/>
+      <circle cx="45" cy="38" r="3.2" fill="#2979ff"/>
+      <path d="M32 47 Q38 52 44 47" stroke="#2979ff" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+    </svg>
+    <h1>怪兽值守台</h1>
+    <p>手机指挥台 · KEFU CONSOLE</p>
+  </div>
+  <div class="login-form">
+    <input id="lu" type="text" placeholder="账号" autocomplete="username" enterkeyhint="next">
+    <input id="lp" type="password" placeholder="密码" autocomplete="current-password" enterkeyhint="go">
+    <button class="btn-primary" id="lgo">登 录</button>
+    <button class="btn-ghost" id="lm">从微信告警的免密直链进入</button>
+  </div>
+  <p class="login-tip">免密直链一次性有效 · 30 分钟 · 请勿转发<br>kf.monshop.cn/m/</p>
+</section>
+
+<!-- ================= 主界面 ================= -->
+<main id="main">
+  <header>
+    <div class="tt" id="topTitle">待接管<span class="sub" id="topSub">—</span></div>
+    <button class="icon-btn" id="themeBtn" aria-label="切换主题">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18 4.5 4.5 0 0 0 0-9 4.5 4.5 0 0 1 0-9z"/></svg>
+    </button>
+    <button class="icon-btn" id="refreshBtn" aria-label="刷新">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+    </button>
+  </header>
+
+  <div id="views">
+    <!-- 待办 -->
+    <section class="view on" data-view="todo">
+      <div class="sec-head"><h2>等接管</h2><span id="todoCount"></span></div>
+      <div id="todoList"></div>
+    </section>
+    <!-- 处理 -->
+    <section class="view" data-view="work">
+      <div class="seg" id="workSeg">
+        <!-- 出门优化：先搜到人再开对话，不用在列表里翻 -->
+        <div class="wsearch">
+          <input id="wSearchQ" type="search" placeholder="搜客户：uid / 昵称" enterkeyhint="search">
+          <button class="mini-btn go" id="wSearchBtn">搜索</button>
+        </div>
+        <div class="sres" id="wSearchRes" style="display:none"></div>
+        <button data-seg="sessions" class="on">会话</button>
+        <button data-seg="acts">工单<em class="cnt" id="segActsCnt" style="display:none"></em></button>
+        <!-- 功能对齐（2026-10-20）：投诉 / 悬空款以前只有面板能看，手机在外面会漏事。
+             这两类在手机端**只读**（不做补单/换货/回复等资金与发货动作），避免误触。 -->
+        <button data-seg="cplts">投诉<em class="cnt" id="segCpltCnt" style="display:none"></em></button>
+        <button data-seg="hanging">悬空款<em class="cnt" id="segHangCnt" style="display:none"></em></button>
+        <button data-seg="demands">需求</button>
+        <button data-seg="hist">历史</button>
+      </div>
+      <div id="workList"></div>
+    </section>
+    <!-- 告警 -->
+    <section class="view" data-view="alerts">
+      <div class="sec-head"><h2>告警</h2><span>近两日 L2 / L3</span></div>
+      <div id="alertList"></div>
+    </section>
+    <!-- 状态 -->
+    <section class="view" data-view="status">
+      <div class="stat-grid">
+        <div class="stat"><div class="k">待接管</div><div class="v num" id="stTodo">0</div></div>
+        <div class="stat"><div class="k">今日告警</div><div class="v num" id="stAlert">0</div></div>
+        <div class="stat"><div class="k">今日转人工</div><div class="v num" id="stTrans">0</div></div>
+        <div class="stat"><div class="k">今日 AI 轮次</div><div class="v num" id="stTurns">0</div></div>
+      </div>
+      <div class="svc" id="svcList"></div>
+      <button class="halt" id="haltBtn">急停 · 全部 AI 停发</button>
+    </section>
+    <!-- 我的 -->
+    <section class="view" data-view="me">
+      <div class="menu">
+        <div class="row"><span class="n">当前用户</span><span class="x" id="meUser">—</span></div>
+        <div class="row"><span class="n">登录方式</span><span class="x" id="meVia">—</span></div>
+        <div class="row"><span class="n">会话剩余</span><span class="x" id="meLeft">—</span></div>
+      </div>
+      <div class="menu">
+        <div class="row" style="padding-bottom:0;border-bottom:none"><span class="n">主题</span><span class="x" id="themeName">指挥台</span></div>
+        <div class="theme-pick">
+          <button data-t="console" class="on"><span class="sw c"></span>指挥台</button>
+          <button data-t="light"><span class="sw l"></span>浅色</button>
+          <button data-t="dark"><span class="sw d"></span>深色</button>
+        </div>
+      </div>
+      <div class="menu">
+        <div class="row lockrow">
+          <span class="n">第二道锁</span>
+          <span class="x lockx"><i class="lockdot" id="lockDot"></i><span id="lockState">—</span></span>
+        </div>
+        <div class="row locksubrow" id="lockSubRow" style="display:none">
+          <span class="locktxt" id="lockSub">资金类工单请在 PC 面板执行</span>
+        </div>
+        <button class="row" id="genLink"><span class="n">生成免密直链</span><span class="x">转发给自己备用</span></button>
+        <button class="row" id="logout"><span class="n">退出登录</span><span class="x"></span></button>
+      </div>
+      <p style="text-align:center;font-size:.68rem;color:var(--tx3);margin-top:8px">怪兽商城 · 售后值守台 · kf.monshop.cn/m/</p>
+    </section>
+  </div>
+
+  <nav>
+    <button class="on" data-tab="todo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      待办<em class="badge" id="tabBadgeTodo" style="display:none"></em>
+    </button>
+    <button data-tab="work">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M9 14h6"/></svg>
+      处理<em class="badge" id="tabBadgeWork" style="display:none"></em>
+    </button>
+    <button data-tab="alerts">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+      告警
+    </button>
+    <button data-tab="status">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+      状态
+    </button>
+    <button data-tab="me">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      我的
+    </button>
+  </nav>
+</main>
+
+<!-- ================= 对话全屏 ================= -->
+<section id="chat">
+  <header>
+    <button class="icon-btn" id="chatBack" aria-label="返回">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <div class="tt" id="chatTitle">客户对话</div>
+    <button class="icon-btn" id="chatKb" aria-label="知识库话术">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+    </button>
+  </header>
+  <div class="chat-info" id="chatInfo" style="display:none"></div>
+  <!-- 客户档案速览条（出门优化：打开对话就能看清这人是谁） -->
+  <div class="chat-info" id="ciProf" style="display:none"></div>
+  <div id="chatMsgs"></div>
+  <div id="chatBar" class="cbox">
+    <div class="irow">
+      <textarea id="chatText" rows="1" placeholder="以客服身份回复…" enterkeyhint="send"></textarea>
+    </div>
+    <div class="cbar">
+      <div class="tbar">
+        <button class="btn" id="chatKb2" onclick="kbOpen()">插入话术</button>
+        <button class="btn" id="chatClr" onclick="chatClear()">清空</button>
+      </div>
+      <span class="cacts">
+        <button class="btn pri" id="sendBtn">发送</button>
+      </span>
+    </div>
+    <div class="ihint">
+      <span>Enter 发送 · Shift+Enter 换行</span>
+      <span class="sp"></span>
+      <span class="n" id="chatCnt"></span>
+    </div>
+  </div>
+</section>
+<!-- ================= 客户档案弹层（出门优化） ================= -->
+<div id="prof" onclick="if(event.target===this)closeProf()"><div class="card" id="profCard"></div></div>
+
+<!-- ================= 确认 sheet ================= -->
+<div id="sheet">
+  <div class="mask" id="sheetMask"></div>
+  <div class="panel">
+    <h3 id="shTitle">确认操作</h3>
+    <p class="desc" id="shDesc"></p>
+    <textarea id="shText" style="display:none" placeholder=""></textarea>
+    <div class="sheet-ops">
+      <button id="shNo">再想想</button>
+      <button class="yes" id="shYes">确认</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 知识库 sheet ================= -->
+<div id="kbsheet">
+  <div class="mask" id="kbMask"></div>
+  <div class="panel">
+    <h3>知识库话术<span class="sp"></span><button class="x" id="kbClose">关闭</button></h3>
+    <input class="kb-search" id="kbSearch" placeholder="搜索场景 / 内容…">
+    <div class="kb-list" id="kbList"></div>
+  </div>
+</div>
+
+<div id="toast" role="status"></div>
+
+<div id="themepop">
+  <button data-t="console" class="on"><span class="sw c"></span>指挥台</button>
+  <button data-t="light"><span class="sw l"></span>浅色</button>
+  <button data-t="dark"><span class="sw d"></span>深色</button>
+</div>
+
+<div id="lightbox"><img id="lbImg" alt="客户图片"></div>
+
+<script>
+"use strict";
+/* ================= 常量 ================= */
+var THEMES={console:"指挥台",light:"浅色",dark:"深色"};
+var KIND_CN={queue:"人工队列",silence:"AI 静默",duty:"督办",transfer:"转人工"};
+var SVC_CN={"kefu-clawbot":"微信命令 daemon","kefu-panel":"PC 面板","kefu-watch":"消息监听","kefu-ai":"AI 引擎"};
+var STAGE_TXT=["","督办 · 30分钟档","督办 · 2小时档","督办 · 6小时档","督办 · 24小时档"];
+var POLL_MS=10000;
+
+var D=null;              /* bootstrap 数据 */
+var KB=null;             /* 知识库 */
+var POLL=null;
+var CHAT={uid:null,from:null,need:null,rows:[]};
+var SENDING=false;
+var state={tab:"todo",seg:"sessions",theme:localStorage.getItem("kf_m_theme")||"console",logged:false};
+
+/* ================= 工具 ================= */
+function $(s){return document.querySelector(s)}
+function $$(s){return Array.prototype.slice.call(document.querySelectorAll(s))}
+function fmtWait(m,u){
+  m=+m||0;u=u||'分钟';
+  if(m<=0) return '刚进队列';
+  if(m>=1440){var d=m/1440;return (d<10?(Math.round(d*10)/10):Math.round(d))+' 天';}
+  /* 与面板 _page_v5.html:1532 逐行同款：同一条督办在两屏必须显示同一个串，
+     否则老板在手机上看到「1.5 小时」、回到面板看到「1 小时30 分」，会以为数据不对。 */
+  if(m>=60){var h=Math.floor(m/60),r=m%60;return r?(h+' 小时'+r+' 分'):(h+' 小时');}
+  return m+' '+u;
+}
+/* 等待时长取值。后端输出键将来统一成 waited_min（DESIGN 附录 B），过渡期 wait_min 仍在用
+   —— kefu_mobile.py 现在输出的就是 wait_min，两个键都要认，只认一个会读到 undefined。
+   缺失 / 空串 / NaN 一律当 0；负数（时钟回拨会产生）也压到 0，否则 stageOf 会落到 0 档之外，
+   分档 pill 与色带整个消失 —— 这正是本次要修的那个现象。 */
+function waitOf(x){x=x||{};
+ var v=x.waited_min;
+ if(v==null||v==='')v=x.wait_min;
+ v=+v||0;
+ return v>0?v:0;}
+function stageOf(m){ m=+m||0; if(m<0) m=0; if(m>=1440) return 4; if(m>=360) return 3; if(m>=120) return 2; if(m>=30) return 1; return 0; }
+function bandColor(m){ var s=stageOf(m); return s>=3?"var(--dn)":s===2?"var(--wn)":"var(--ac)"; }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]}); }
+function fmtAt(s){ s=String(s||""); return s.length>=16?s.slice(5,16):(s||"—"); }
+function fmtLeft(sec){
+  sec=+sec||0;
+  var h=Math.floor(sec/3600), m=Math.floor((sec%3600)/60);
+  return h>0 ? (h+" 小时 "+(m<10?"0":"")+m+" 分") : (m+" 分钟");
+}
+var toastT=null;
+function toast(msg,kind){
+  var t=$("#toast"); t.textContent=msg; t.className="on "+(kind||"");
+  clearTimeout(toastT); toastT=setTimeout(function(){t.className="";},2400);
+}
+function emptyBox(icon,title,sub){
+  var ICONS={
+    ok:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 01-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+    chat:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    bell:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
+    doc:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 13h6"/><path d="M9 17h6"/></svg>'
+  };
+  return '<div class="empty">'+(ICONS[icon]||ICONS.doc)+'<b>'+esc(title)+'</b><p>'+(sub||"")+'</p></div>';
+}
+
+/* ================= API ================= */
+/* 站点挂在 /m/ 子路径下，API 前缀必须按页面实际位置推导——
+   写死 "/api/xxx" 会打到 PC 面板（nginx location /）上去。 */
+var BASE=(location.pathname.indexOf("/m/")===0)?"/m/":"/";
+function url(p){ return p.charAt(0)==="/" ? (BASE+p.slice(1)) : (BASE+p); }
+function api(path,opt){
+  return fetch(url(path),Object.assign({credentials:"same-origin",headers:{}},opt||{})).then(function(r){
+    if(r.status===401){ sessionExpired(); throw new Error("401"); }
+    return r.json();
+  });
+}
+function post(path,body){
+  return api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
+}
+function sessionExpired(){
+  var was=state.logged;                    /* 首屏未登录不算“过期”，不弹告警 */
+  stopPoll(); state.logged=false;
+  var lg=$("#login"); lg.classList.remove("gone"); lg.style.display="flex";
+  $("#main").classList.remove("on");
+  closeChat();
+  if(was) toast("会话已过期，请重新登录","err");
+}
+
+/* ================= 主题 ================= */
+function setTheme(t){
+  state.theme=t;
+  document.documentElement.setAttribute("data-th",t);
+  localStorage.setItem("kf_m_theme",t);
+  $("#themeName").textContent=THEMES[t];
+  $$("#themepop button").forEach(function(b){b.classList.toggle("on",b.dataset.t===t)});
+  $$(".theme-pick button").forEach(function(b){b.classList.toggle("on",b.dataset.t===t)});
+  var mc=t==="light"?"#ffffff":t==="dark"?"#0b1220":"#0f1b2d";
+  var meta=document.querySelector('meta[name="theme-color"]'); if(meta) meta.setAttribute("content",mc);
+}
+
+/* ================= 启动 / 轮询 ================= */
+function boot(){
+  setTheme(state.theme);
+  api("/api/bootstrap").then(function(d){ D=d; enter(); }).catch(function(){ /* 未登录 → 留在登录页 */ });
+}
+function enter(){
+  state.logged=true;
+  $("#login").classList.add("gone");
+  setTimeout(function(){ if(state.logged) $("#login").style.display="none"; },500);
+  $("#main").classList.add("on");
+  renderAll(); startPoll();
+  bindSearch();          /* 出门优化：客户搜索框 */
+  toast("已连接值守台","ok");
+}
+function startPoll(){ stopPoll(); POLL=setInterval(refresh,POLL_MS); }
+function stopPoll(){ if(POLL){clearInterval(POLL);POLL=null;} }
+function refresh(){
+  api("/api/bootstrap").then(function(d){
+    D=d;
+    if(CHAT.uid&&CHAT.from==="todo"){
+      CHAT.need=(D.needs||[]).filter(function(x){return String(x.uid)===String(CHAT.uid)})[0]||null;
+      renderChatInfo();
+    }
+    renderAll();
+  }).catch(function(){});
+}
+function renderAll(){
+  updateBadges();
+  updateTopSub();
+  if(state.tab==="todo") renderTodo();
+  else if(state.tab==="work") renderWork();
+  else if(state.tab==="alerts") renderAlerts();
+  else if(state.tab==="status") renderStatus();
+  else if(state.tab==="me") renderMe();
+  if(CHAT.uid&&!$("#chatText").value.trim()) loadConv(false);
+}
+function updateBadges(){
+  var n=(D&&D.needs&&D.needs.length)||0;
+  var b1=$("#tabBadgeTodo");
+  b1.textContent=n; b1.style.display=n?"grid":"none";
+  var a=(D&&D.acts&&D.acts.length)||0;
+  var b2=$("#tabBadgeWork");
+  b2.textContent=a; b2.style.display=a?"grid":"none";
+  var c=$("#segActsCnt");
+  c.textContent=a; c.style.display=a?"":"none";
+  /* 功能对齐（2026-10-20）：投诉 / 悬空款 的分段计数，让老板一眼看到有几条 */
+  var cn=(D&&D.open_cplts&&D.open_cplts.length)||0;
+  var cc=$("#segCpltCnt");
+  if(cc){cc.textContent=cn;cc.style.display=cn?"":"none";}
+  var hn=(D&&D.hanging&&D.hanging.length)||0;
+  var hc=$("#segHangCnt");
+  if(hc){hc.textContent=hn;hc.style.display=hn?"":"none";}
+}
+
+/* ================= 待办 ================= */
+function renderTodo(){
+  var box=$("#todoList"), needs=(D&&D.needs)||[];
+  if(!needs.length){
+    box.innerHTML=emptyBox("ok","全部搞定，去喝茶","当前没有等接管的会话<br>AI 正在自动处理中");
+    $("#todoCount").textContent="";
+    return;
+  }
+  $("#todoCount").textContent=needs.length+" 单";
+  /* 整屏条目的等待时长全是 0/缺失 = 字段没读到。此时排序已退化成后端给的顺序，
+     不提示的话老板会把「读不到」读成「这些单都是刚进来的」，从而漏掉真正压了很久的那条。 */
+  var wtBad=needs.length>0 && needs.every(function(it){return waitOf(it)===0;});
+  box.innerHTML=(wtBad?'<div class="wtbar">等待时长读取异常，已改按进入顺序排列</div>':'')
+    +needs.map(function(it){
+    var w=waitOf(it), s=stageOf(w);
+    return '<div class="card" data-chat="'+esc(it.uid)+'">'
+      +'<div class="band" style="background:'+bandColor(w)+'"></div>'
+      +'<div class="body">'
+      +'<div class="row1"><div class="wait">'
+      +'<div class="lab">已等待</div>'
+      +'<div class="val num">'+fmtWait(w)+'<small>自 '+esc(fmtAt(it.at))+' 转人工</small></div>'
+      +'</div>'
+      +(s?'<span class="stage s'+s+'">'+STAGE_TXT[s]+'</span>':'')
+      +'</div>'
+      +'<div class="uid">客户 <b>'+esc(it.uid)+'</b> · '+esc(it.reason||KIND_CN[it.kind]||"")+'</div>'
+      +(it.last?'<div class="quote">'+esc(it.last)+'</div>':'')
+      +'<div class="pills">'
+      +'<span class="pill">'+esc(KIND_CN[it.kind]||it.kind||"—")+'</span>'
+      +(it.tier?'<span class="pill wn">督办第 '+esc(it.tier)+' 档</span>':'')
+      +(it.replies?'<span class="pill">AI 已回 '+esc(it.replies)+' 句</span>':'')
+      +((it.media||it.vision)?'<span class="pill ac">含图片</span>':'')
+      +'</div>'
+      +'<div class="ops">'
+      +'<button class="go" data-op="takeover" data-uid="'+esc(it.uid)+'">接管</button>'
+      +'<button data-open="'+esc(it.uid)+'">打开对话</button>'
+      +'</div>'
+      +'</div></div>';
+  }).join("");
+}
+
+/* ================= 处理（会话/工单/需求/历史） ================= */
+function renderWork(){
+  $$("#workSeg button").forEach(function(b){b.classList.toggle("on",b.dataset.seg===state.seg)});
+  var box=$("#workList"), seg=state.seg;
+  if(seg==="sessions"){
+    var ss=(D&&D.sessions)||[];
+    box.innerHTML=ss.length?ss.map(sessCard).join(""):emptyBox("chat","今日还没有会话","AI 接待中的会话会出现在这里");
+  }else if(seg==="acts"){
+    var as=(D&&D.acts)||[];
+    box.innerHTML=as.length?as.map(actCard).join(""):emptyBox("ok","没有待确认工单","AI 拟执行的写操作会在这里等你确认");
+  }else if(seg==="cplts"){
+    /* 未结投诉：面板「投诉工单」同源。**只读**——回复/结单要回到面板走商城官方接口，
+       手机不做这类动作（老板在外面点错成本太高）。 */
+    var cs=(D&&D.open_cplts)||[];
+    box.innerHTML=cs.length?cs.map(cpltCard).join("")
+      :emptyBox("ok","没有未结投诉","商城有未处理的投诉时会出现在这里");
+  }else if(seg==="hanging"){
+    /* 疑似悬空款：面板同源。同样**只读**——补单/核对要回面板（涉及资金断言）。 */
+    var hg=(D&&D.hanging)||[];
+    box.innerHTML=hg.length?hg.map(hangCard).join("")
+      :emptyBox("ok","没有疑似悬空款","已关闭且从未收到支付成功日志的订单会出现在这里");
+  }else if(seg==="demands"){
+    var ds=(D&&D.demands)||[];
+    box.innerHTML=ds.length?ds.map(demandCard).join(""):emptyBox("doc","还没有挖到客户需求","AI 从对话里整理出的需求会出现在这里");
+  }else{
+    var hs=(D&&D.hist)||[];
+    box.innerHTML=hs.length?hs.map(histCard).join(""):emptyBox("doc","没有历史留档","销账的待办会整条转入这里存档");
+  }
+}
+/* 未结投诉卡片（手机端只读展示，2026-10-20 对齐面板）
+   超时分档与面板 cpltStalePill 同口径：>=48h 实心红 / >=24h 红 / >=2h 橙。 */
+function cpltPillStale(wm){
+  wm=+wm||0;
+  if(wm>=2880) return '<span class="pill dn" style="background:var(--dn);color:#fff">挂 '+fmtWait(wm)+' 未结</span>';
+  if(wm>=1440) return '<span class="pill dn">待 '+fmtWait(wm)+'</span>';
+  if(wm>=120)  return '<span class="pill wn">待 '+fmtWait(wm)+'</span>';
+  return "";
+}
+function cpltCard(c){
+  var st=+c.status||0, stCn=st===1?"待处理":(st===2?"正在处理":"其他");
+  var pills='<span class="pill '+(st===1?"dn":"wn")+'">'+stCn+'</span>'+cpltPillStale(c.waited_min);
+  return '<div class="card">'
+    +'<div class="band" style="background:'+(c.waited_min>=2880?'var(--dn)':(st===1?'var(--dn)':'var(--wn)'))+'"></div>'
+    +'<div class="body">'
+    +'<div class="row1"><div class="ttl">投诉 <b>#'+esc(c.id)+'</b> · 客户 '+esc(c.uid)+'</div></div>'
+    +'<div class="pills">'+pills+'</div>'
+    +(c.goods?'<div class="sub-quote"><span class="lab">商品</span>'+esc(c.goods)+'</div>':'')
+    +(c.ordersn?'<div class="sub-quote"><span class="lab">订单</span>'+esc(c.ordersn)+'</div>':'')
+    +'<div class="meta"><i>挂了 '+fmtWait(c.waited_min)+'</i></div>'
+    +'<div class="sub-quote" style="color:var(--tx3)">手机端只读，处理请回值守台投诉页（回复要走商城官方接口）</div>'
+    +'</div></div>';
+}
+/* 疑似悬空款卡片（手机端只读展示） */
+function hangCard(h){
+  return '<div class="card">'
+    +'<div class="band" style="background:var(--dn)"></div>'
+    +'<div class="body">'
+    +'<div class="row1"><div class="ttl">客户 <b>'+esc(h.uid)+'</b> · '+esc(h.money)+' 元</div></div>'
+    +'<div class="pills"><span class="pill dn">疑似悬空款</span></div>'
+    +(h.goods?'<div class="sub-quote"><span class="lab">商品</span>'+esc(h.goods)+'</div>':'')
+    +'<div class="sub-quote"><span class="lab">订单</span>'+esc(h.ordersn)+'</div>'
+    +'<div class="meta"><i>关闭 '+fmtWait(h.age_min)+'</i></div>'
+    +'<div class="sub-quote" style="color:var(--tx3)">需人工核对微信到账；补单只能在值守台做</div>'
+    +'</div></div>';
+}
+function sessCard(s){
+  var pills="";
+  if(s.released) pills+='<span class="pill ok">已释放 · AI 参与</span>';
+  if(s.send_fail) pills+='<span class="pill dn">发送失败 '+esc(s.send_fail)+'</span>';
+  /* A 方案口径（与面板一致，2026-10-18）：已结账置灰、还在待办的标出来 */
+  if(s.closed) pills+='<span class="pill">已结账</span>';
+  else if(s.in_need) pills+='<span class="pill wn">有待办</span>';
+  pills+='<span class="pill">'+esc(s.turns)+' 轮</span>';
+  return '<div class="card" data-chat="'+esc(s.uid)+'">'
+    +'<div class="band" style="background:'+(s.closed?'var(--tx3)':(s.released?'var(--ok)':(s.need_human?'var(--dn)':'var(--ac)')))+'"></div>'
+    +'<div class="body">'
+    +'<div class="row1"><div class="ttl">客户 <b>'+esc(s.uid)+'</b></div></div>'
+    +'<div class="pills">'+pills+'</div>'
+    +'<div class="meta"><i>'+esc(fmtAt(s.last_at))+'</i><i>等 '+fmtWait(waitOf(s))+'</i></div>'
+    +(s.last_user?'<div class="sub-quote"><span class="lab">客户最新</span>'+esc(s.last_user)+'</div>':'')
+    +(s.last_reply?'<div class="sub-quote"><span class="lab">AI 最后回复</span>'+esc(s.last_reply)+'</div>':'')
+    +'<div class="ops"><button class="go" data-open="'+esc(s.uid)+'">打开对话</button></div>'
+    +'</div></div>';
+}
+function actCard(it){
+  return '<div class="card">'
+    +'<div class="band" style="background:var(--ac)"></div>'
+    +'<div class="body">'
+    +'<div class="row1"><div class="ttl">'+esc(it.title||"待确认工单")+'</div><span class="pill ac">'+esc(it.kind||"工单")+'</span></div>'
+    +'<div class="meta"><i>uid '+esc(it.uid)+'</i><i>'+esc(fmtAt(it.at))+'</i><i>#'+esc(it.id)+'</i>'
+      +(it.funded?'<i class="fd">资金类</i>':'')+'</div>'
+    +(it.text?'<div class="quote">'+esc(it.text)+'</div>':'')
+    +'<div class="ops">'
+    +'<button class="'+(it.funded?'':'go')+'" data-act="'+esc(it.id)+'">'+(it.funded?'去 PC 面板执行':'执行')+'</button>'
+    +'<button class="dg" data-reject="'+esc(it.id)+'">驳回</button>'
+    +'</div>'
+    +'</div></div>';
+}
+function demandCard(d){
+  var done=d.status==="已解决";
+  return '<div class="card">'
+    +'<div class="band" style="background:'+(done?"var(--ok)":"var(--wn)")+'"></div>'
+    +'<div class="body">'
+    +'<div class="row1"><div class="ttl">'+esc(d.topic||"（无主题）")+'</div>'
+    +'<span class="pill '+(done?"ok":"wn")+'">'+esc(d.status||"跟进中")+'</span></div>'
+    +'<div class="meta"><i>uid '+esc(d.uid)+'</i>'+(d.nickname?'<i>'+esc(d.nickname)+'</i>':'')
+    +'<i>'+esc(fmtAt(d.at))+'</i>'+(d.hits?'<i>提及 '+esc(d.hits)+' 次</i>':'')+(d.product?'<i>'+esc(d.product)+'</i>':'')+'</div>'
+    +(d.detail?'<div class="quote">'+esc(d.detail)+'</div>':'')
+    +(d.next_step?'<div class="sub-quote"><span class="lab">下一步</span>'+esc(d.next_step)+'</div>':'')
+    +'<div class="ops">'
+    +(done?'':'<button class="go" data-solve="1" data-uid="'+esc(d.uid)+'" data-topic="'+esc(d.topic)+'">标记解决</button>')
+    +'<button class="'+(done?"":"dg")+'" data-del="1" data-uid="'+esc(d.uid)+'" data-topic="'+esc(d.topic)+'">删除</button>'
+    +'</div>'
+    +'</div></div>';
+}
+function histCard(h){
+  var key=esc(h.uid+"_"+(h.closed_ts||""));
+  var kc=KIND_CN[h.kind];
+  return '<div class="card">'
+    +'<div class="band" style="background:'+(kc==="转人工"||h.kind==="queue"?"var(--dn)":h.kind==="silence"?"var(--wn)":"var(--tx3)")+'"></div>'
+    +'<div class="body">'
+    +'<div class="row1"><div class="ttl">客户 <b>'+esc(h.uid)+'</b></div>'
+    +(kc?'<span class="pill">'+esc(kc)+'</span>':'')+'</div>'
+    +'<div class="pills">'
+    +(h.superseded?'<span class="pill wn">已重新开单</span>':'')
+    +((h.vision||h.media)?'<span class="pill ac">含图片</span>':'')
+    +'</div>'
+    +'<div class="meta"><i>销账于 '+esc(fmtAt(h.closed_at))+'</i>'+(waitOf(h)>0?'<i>等 '+esc(fmtWait(waitOf(h)))+'</i>':'')+'</div>'
+    +(h.last_msg?'<div class="quote">'+esc(h.last_msg)+'</div>':(h.reason?'<div class="quote">'+esc(h.reason)+'</div>':''))
+    +'<div class="ops">'
+    +'<button class="go" data-open="'+esc(h.uid)+'">打开对话</button>'
+    +'<button class="dg" data-histdel="'+key+'">删除留档</button>'
+    +'</div>'
+    +'</div></div>';
+}
+
+/* ================= 告警 ================= */
+function renderAlerts(){
+  var box=$("#alertList"), as=(D&&D.alerts)||[];
+  if(!as.length){ box.innerHTML=emptyBox("bell","近两日没有告警","L2 / L3 告警会实时出现在这里"); return; }
+  box.innerHTML=as.map(function(a){
+    return '<div class="ev '+esc(a.lv)+'"'+(a.uid?' data-open="'+esc(a.uid)+'"':'')+'>'
+      +'<span class="pip"></span><div class="c">'
+      +'<div class="t"><span>'+esc(fmtAt(a.at))+'</span><span class="tag '+esc(a.lv.toLowerCase())+'">'+esc(a.lv)+'</span></div>'
+      +'<div class="h">'+esc(a.title)+'</div>'
+      +(a.desc?'<div class="d">'+esc(a.desc)+'</div>':'')
+      +'</div></div>';
+  }).join("");
+}
+
+/* ================= 状态 ================= */
+function renderStatus(){
+  var st=(D&&D.stats)||{};
+  $("#stTodo").textContent=((D&&D.needs)||[]).length;
+  $("#stAlert").textContent=st.alerts||0;
+  $("#stTrans").textContent=st.transfers||0;
+  $("#stTurns").textContent=st.turns||0;
+  var hb=D?D.hb_age:-1;
+  var rows=(D&&D.services)||[];
+  var svcHtml=rows.map(function(s){
+    var on=s.s==="active";
+    return '<div class="row"><span class="n">'+esc(SVC_CN[s.n]||s.n)+'</span>'
+      +'<span class="s '+(on?"":"wn")+'">'+(on?"运行中":esc(s.s))+'</span></div>';
+  }).join("");
+  var hbTxt, hbWarn;
+  if(hb<0){ hbTxt="无心跳"; hbWarn=true; }
+  else if(hb>300){ hbTxt=hb+"s · 异常"; hbWarn=true; }
+  else if(hb>60){ hbTxt=hb+"s"; hbWarn=true; }
+  else { hbTxt=hb+"s"; hbWarn=false; }
+  svcHtml+='<div class="row"><span class="n">daemon 心跳</span><span class="s '+(hbWarn?"wn":"")+'">'+esc(hbTxt)+'</span></div>';
+  var paused=!!(D&&D.paused);
+  svcHtml+='<div class="row"><span class="n">AI 发送</span><span class="s '+(paused?"wn":"")+'">'+(paused?"已急停":"运行中")+'</span></div>';
+  $("#svcList").innerHTML=svcHtml;
+  var h=$("#haltBtn");
+  h.textContent=paused?"恢复 · AI 重新参与":"急停 · 全部 AI 停发";
+  h.classList.toggle("on",paused);
+  updateTopSub();
+}
+function daemonSub(){
+  var hb=D?D.hb_age:-1;
+  var cls=D&&D.paused?"wn":(hb<0||hb>300)?"dn":"";
+  var txt=D&&D.paused?"已急停 · AI 停发":(hb<0?"daemon 无心跳":(hb>300?"daemon 心跳异常 "+hb+"s":"daemon 在线 · 心跳 "+hb+"s"));
+  return '<span class="dot-live '+cls+'"></span>'+esc(txt);
+}
+function updateTopSub(){
+  if(state.tab==="todo") $("#topSub").innerHTML=daemonSub();
+  else if(state.tab==="work") $("#topSub").textContent="会话 · 工单 · 需求 · 历史";
+  else if(state.tab==="alerts") $("#topSub").textContent="近两日 L2 / L3";
+  else if(state.tab==="status") $("#topSub").textContent="服务与开关";
+  else $("#topSub").textContent="会话与设置";
+}
+
+/* ================= 我的 ================= */
+function renderMe(){
+  var me=(D&&D.me)||{};
+  $("#meUser").textContent=me.user||"—";
+  $("#meVia").textContent=me.via==="magic"?"免密直链（微信告警）":"账密登录";
+  $("#meLeft").textContent=me.left_sec!=null?("剩 "+fmtLeft(me.left_sec)):"—";
+  renderLockState();
+}
+/* U8'：第二道锁只展示 3 态，无输入流程。state 优先读 r.state（A-5 提供），
+   旧版后端只回 set/locked 布尔时本地推导；lock_min 由 A-5 提供，
+   A-5 未上线时 locked 态退化为「已锁定」不带分钟。拉取失败静默显示 —，
+   不弹错误，避免把面板不可达暴露成故障。 */
+function renderLockState(){
+  var el=$("#lockState"); if(!el) return;
+  api("/ops_pass").then(function(r){
+    r=r||{};
+    var st=r.state||(r.locked?"locked":(r.set?"ok":"not_set"));
+    var d=$("#lockDot"), sub=$("#lockSubRow");
+    if(st==="locked"){
+      el.textContent="已锁定"+(r.lock_min?("（还有 "+r.lock_min+" 分钟）"):"");
+      if(d) d.className="lockdot wn";
+      if(sub) sub.style.display="none";
+    }else if(st==="ok"){
+      el.textContent="已设置";
+      if(d) d.className="lockdot ok";
+      if(sub) sub.style.display="none";
+    }else{
+      el.textContent="未设置";
+      if(d) d.className="lockdot";
+      if(sub) sub.style.display="";
+    }
+  }).catch(function(){ el.textContent="—"; });
+}
+
+/* ================= tab 切换 ================= */
+function switchTab(t){
+  state.tab=t;
+  $$(".view").forEach(function(v){v.classList.toggle("on",v.dataset.view===t)});
+  $$("nav button").forEach(function(b){b.classList.toggle("on",b.dataset.tab===t)});
+  var titles={todo:"待接管",work:"处理",alerts:"告警",status:"状态",me:"我的"};
+  $("#topTitle").innerHTML=esc(titles[t])+'<span class="sub" id="topSub">—</span>';
+  updateTopSub();
+  window.scrollTo(0,0);
+}
+
+/* ================= 对话全屏 ================= */
+function openChat(uid,ctx){
+  CHAT.uid=String(uid); CHAT.from=ctx&&ctx.from?ctx.from:"session";
+  CHAT.need=ctx&&ctx.need?ctx.need:null;
+  $("#chatTitle").textContent="客户 "+CHAT.uid;
+  $("#chatText").value=""; autogrow();
+  renderChatInfo();
+  loadProfBar();          /* 档案速览条：所有会话都能看（不止待办） */
+  $("#chat").classList.add("on");
+  loadConv(true);
+}
+
+/* ================= 客户档案速览 + 详情（出门优化，2026-10-20） =================
+   目标：打开对话就能看清「这人是谁、买过什么」，不用回电脑前。
+   设计：header 下一行速览（昵称/等级/消费/单数 + 档案按钮），点开是底部抽屉详情。 */
+
+var PROF={uid:"",data:null,busy:false};
+
+function _profTag(txt,kind){ return '<span class="tag '+(kind||"")+'">'+esc(txt)+'</span>'; }
+
+function loadProfBar(){
+  var el=$("#ciProf"); if(!el) return;
+  var uid=CHAT.uid;
+  if(!uid){ el.style.display="none"; return; }
+  el.style.display="flex";
+  el.innerHTML='<div class="ci-prof"><span class="m">读取档案…</span></div>';
+  api("/api/customer?uid="+encodeURIComponent(uid)).then(function(d){
+    if(CHAT.uid!==uid) return;             /* 已切走，丢弃 */
+    PROF.uid=uid; PROF.data=d;
+    if(!d||!d.ok){
+      el.innerHTML='<div class="ci-prof"><span class="nm">'+esc(uid)+'</span>'
+        +_profTag(d&&d.error?d.error:"游客/无会员记录")
+        +'<button class="mini-btn more" onclick="openProf()">档案</button></div>';
+      return;
+    }
+    var lv=d.level_id?("V"+d.level_id):"普通会员";
+    var tag=d.orders>=5?"ok":"";
+    el.innerHTML='<div class="ci-prof">'
+      +'<span class="nm">'+esc(d.nickname||uid)+'</span>'
+      +_profTag(lv)
+      +_profTag(d.orders+" 单",tag)
+      +'<span>消费 <span class="num">¥'+esc(d.paid_sum)+'</span></span>'
+      +(d.reg_days?'<span>注册 '+esc(d.reg_days)+' 天</span>':'')
+      +'<button class="mini-btn more" onclick="openProf()">档案 ›</button>'
+      +'</div>';
+  }).catch(function(){
+    if(CHAT.uid!==uid) return;
+    el.innerHTML='<div class="ci-prof"><span class="nm">'+esc(uid)+'</span>'
+      +'<button class="mini-btn more" onclick="openProf()">重试</button></div>';
+  });
+}
+
+function openProf(){
+  var uid=CHAT.uid||PROF.uid;
+  if(!uid){ toast("先选一位客户"); return; }
+  PROF.uid=uid;
+  var card=$("#profCard");
+  card.innerHTML='<h3>客户 '+esc(uid)+'</h3><div class="p-sub">读取中…</div>';
+  $("#prof").classList.add("on");
+  api("/api/customer?uid="+encodeURIComponent(uid)).then(function(d){
+    PROF.data=d; renderProf(d);
+  }).catch(function(){
+    card.innerHTML='<h3>客户 '+esc(uid)+'</h3><div class="p-sub">读取失败，请重试</div>';
+  });
+}
+function closeProf(){ $("#prof").classList.remove("on"); }
+
+var ORDER_ST_CN={0:"待付款",1:"已付款",2:"已取消",3:"已完成",4:"已取消",5:"已退款"};
+
+function renderProf(d){
+  var card=$("#profCard");
+  if(!d||!d.ok){
+    card.innerHTML='<h3>客户 '+esc(d.uid)+'</h3><div class="p-sub">'
+      +esc(d.error||"游客/无会员记录")+'</div>'
+      +'<div class="p-acts"><button class="mini-btn" onclick="closeProf()">关闭</button></div>';
+    return;
+  }
+  var h='<h3>'+esc(d.nickname||d.uid)+' <span class="m">uid '+esc(d.uid)+'</span></h3>'
+    +'<div class="p-sub">'+(d.level_id?("会员等级 V"+esc(d.level_id)):"普通会员")+'</div>'
+    +'<div class="p-kv">'
+    +'<span>有效订单</span><span><b>'+esc(d.orders)+'</b> 单</span>'
+    +'<span>累计消费</span><span><b>¥'+esc(d.paid_sum)+'</b></span>'
+    +'<span>累计充值</span><span>¥'+esc(d.recharge_sum)+'</span>'
+    +(d.reg_days?'<span>注册时长</span><span>'+esc(d.reg_days)+' 天</span>':'')
+    +'</div>';
+  var rc=d.recent||[];
+  if(rc.length){
+    h+='<div class="p-ttl">最近订单（'+rc.length+'）</div>';
+    for(var i=0;i<rc.length;i++){
+      var o=rc[i];
+      var stCn=ORDER_ST_CN[+o.status]||("状态"+o.status);
+      h+='<div class="ord"><span class="o1">'+esc(o.goods)+'</span>'
+        +'<span class="o2">¥'+esc(o.money)+' · '+esc(stCn)+'</span></div>'
+        +'<div class="ord" style="border:none;padding-top:0"><span class="o1 m">'
+        +esc(o.ordersn)+'</span><span class="o2">'+esc(o.created_at||'')+'</span></div>';
+    }
+  }else{
+    h+='<div class="p-ttl">最近订单</div><div class="p-sub">这位客户还没有订单</div>';
+  }
+  h+='<div class="p-acts">'
+    +'<button class="mini-btn" onclick="closeProf()">关闭</button>'
+    +'<button class="mini-btn go" onclick="profRel()">释放给 AI</button>'
+    +'<button class="mini-btn dg" onclick="profUnrel()">撤回释放</button>'
+    +'</div>';
+  card.innerHTML=h;
+}
+
+/* 释放 / 撤回：与面板共用同一份 ai_release.json；非资金动作，但仍弹确认 */
+function profRel(){
+  var uid=PROF.uid; if(!uid) return;
+  askSheet("释放给 AI · uid "+esc(uid),
+    "释放后 AI 会在你之后接话，<b>你随时可以撤回</b>。","确认释放",false,function(){
+    post("/api/rel",{op:"release",uid:uid}).then(function(r){
+      toast(r.ok?(r.detail||"已释放"):(r.detail||"操作失败"),r.ok?"ok":"err");
+      if(r.ok){ closeProf(); refresh(); }
+    }).catch(function(){});
+  });
+}
+function profUnrel(){
+  var uid=PROF.uid; if(!uid) return;
+  askSheet("撤回释放 · uid "+esc(uid),
+    "撤回后 <b>AI 让位</b>，等你亲自回复该客户。","确认撤回",true,function(){
+    post("/api/rel",{op:"unrelease",uid:uid}).then(function(r){
+      toast(r.ok?(r.detail||"已撤回"):(r.detail||"操作失败"),r.ok?"ok":"err");
+      if(r.ok){ closeProf(); refresh(); }
+    }).catch(function(){});
+  });
+}
+
+/* ================= 客户搜索（出门优化，2026-10-20） ================= */
+function doSearch(){
+  var q=($("#wSearchQ").value||"").trim();
+  var box=$("#wSearchRes");
+  if(!q){ box.style.display="none"; box.innerHTML=""; return; }
+  box.style.display="block";
+  box.innerHTML='<div class="p-sub">搜索中…</div>';
+  api("/api/search?q="+encodeURIComponent(q)).then(function(d){
+    var items=(d&&d.items)||[];
+    if(!items.length){
+      box.innerHTML='<div class="p-sub">没找到「'+esc(q)+'」相关的客户</div>';
+      return;
+    }
+    var h='<div class="p-ttl" style="margin-top:6px">找到 '+items.length+' 位客户</div>';
+    for(var i=0;i<items.length;i++){
+      var it=items[i];
+      h+='<div class="sr"><span class="u">'+esc(it.uid)+'</span>'
+        +'<span class="n">'+esc(it.nickname||"")+'</span>'
+        +'<button class="mini-btn" onclick="openChat(\''+esc(it.uid)+'\')">打开</button></div>';
+    }
+    box.innerHTML=h;
+  }).catch(function(){
+    box.innerHTML='<div class="p-sub">搜索失败，请重试</div>';
+  });
+}
+function bindSearch(){
+  var btn=$("#wSearchBtn"), inp=$("#wSearchQ");
+  if(btn) btn.onclick=doSearch;
+  if(inp) inp.onkeydown=function(e){ if(e.key==="Enter"){ e.preventDefault(); doSearch(); } };
+}
+
+function closeChat(){
+  $("#chat").classList.remove("on");
+  CHAT.uid=null; CHAT.from=null; CHAT.need=null; CHAT.rows=[];
+  PROF.uid=""; PROF.data=null;
+  var p=$("#ciProf"); if(p){ p.style.display="none"; p.innerHTML=""; }
+}
+function renderChatInfo(){
+  var el=$("#chatInfo");
+  if(CHAT.from!=="todo"){ el.style.display="none"; return; }
+  var n=CHAT.need;
+  if(!n){
+    el.style.display="flex";
+    el.innerHTML='<span class="w">已不在待办队列</span><span class="sp"></span>'
+      +'<span>可能已被接管或销账，仍可查看对话与回复</span>';
+    return;
+  }
+  var s=stageOf(waitOf(n));
+  el.style.display="flex";
+  el.innerHTML='<span>已等待 <span class="w num">'+fmtWait(waitOf(n))+'</span></span>'
+    +(s?'<span class="stage s'+s+'">'+STAGE_TXT[s]+'</span>':'')
+    +'<span class="sp"></span>'
+    +'<button class="mini-btn go" id="ciTake">接管</button>'
+    +'<button class="mini-btn dg" id="ciClose">销账</button>';
+  $("#ciTake").onclick=function(){
+    askSheet("确认接管 "+esc(n.uid),"你将亲自接手，督办停止，<b>AI 延长 30 分钟不抢话</b>。","确认接管",false,function(){
+      post("/api/op",{op:"takeover",uid:n.uid}).then(function(r){
+        toast(r.ok?(r.detail||"已接管"):(r.detail||"操作失败"),r.ok?"ok":"err");
+        if(r.ok){ closeChat(); refresh(); }
+      }).catch(function(){});
+    });
+  };
+  $("#ciClose").onclick=function(){
+    askSheet("确认销账 "+esc(n.uid),"问题已解决：归档待办，<b>解除 AI 静默，AI 恢复参与</b>。","确认销账",true,function(){
+      post("/api/op",{op:"close",uid:n.uid}).then(function(r){
+        toast(r.ok?(r.detail||"已销账"):(r.detail||"操作失败"),r.ok?"ok":"err");
+        if(r.ok){ closeChat(); refresh(); }
+      }).catch(function(){});
+    });
+  };
+}
+function loadConv(toBottom){
+  if(!CHAT.uid) return;
+  api("/api/conv?uid="+encodeURIComponent(CHAT.uid)).then(function(d){
+    CHAT.rows=d.rows||[];
+    renderConv(toBottom);
+  }).catch(function(){});
+}
+function renderConv(toBottom){
+  var box=$("#chatMsgs");
+  var stick=toBottom===true;
+  if(toBottom===false){
+    stick=box.scrollHeight-box.scrollTop-box.clientHeight<90;
+  }
+  if(!CHAT.rows.length){
+    box.innerHTML=emptyBox("chat","还没有消息记录","客户发来的消息会显示在这里");
+    return;
+  }
+  box.innerHTML=CHAT.rows.map(threadRow).join("");
+  if(stick) box.scrollTop=box.scrollHeight;
+}
+function threadRow(m){
+  var side=m.from==="user"?"q":"a", body;
+  if(+m.msn_type===3){
+    body='<img class="msn-img" src="'+url("api/media?p="+encodeURIComponent(m.msn))+'" loading="lazy" data-img="1" alt="客户图片">';
+  }else if(+m.msn_type===4){
+    body='［语音 / 媒体消息］';
+  }else{
+    body=esc(m.msn);
+  }
+  return '<div class="trow '+side+'"><div class="tbubble">'+body+'</div>'
+    +'<div class="tmeta">'+esc(m.time)+'</div></div>';
+}
+function autogrow(){
+  var t=$("#chatText");
+  t.style.height="auto";
+  t.style.height=Math.min(120,t.scrollHeight)+"px";
+  var c=$("#chatCnt"); if(c){ var n=t.value.length; c.textContent=n?n+" 字":""; }
+}
+function chatClear(){
+  var t=$("#chatText"); t.value=""; autogrow(); t.focus();
+}
+function sendMsg(){
+  if(SENDING) return;
+  var t=$("#chatText").value.trim();
+  if(!t){ toast("请输入回复内容","err"); return; }
+  if(!CHAT.uid) return;
+  SENDING=true; $("#sendBtn").disabled=true;
+  post("/api/send",{uid:CHAT.uid,text:t}).then(function(r){
+    if(r.ok){
+      $("#chatText").value=""; autogrow();
+      toast(r.detail||"已发送","ok");
+      loadConv(true);
+    }else{
+      toast(r.detail||"发送失败","err");
+    }
+  }).catch(function(){}).then(function(){
+    SENDING=false; $("#sendBtn").disabled=false;
+  });
+}
+
+/* ================= 知识库 ================= */
+function kbOpen(){
+  if(KB){ renderKB(""); $("#kbsheet").classList.add("on"); return; }
+  api("/api/kb").then(function(d){
+    KB=d.items||[];
+    renderKB("");
+    $("#kbsheet").classList.add("on");
+  }).catch(function(){ toast("知识库加载失败","err"); });
+}
+function renderKB(qw){
+  var q2=(qw||"").trim().toLowerCase();
+  var items=KB.filter(function(it){
+    if(!q2) return true;
+    return ((it.grp||"")+" "+(it.title||"")+" "+(it.content||"")).toLowerCase().indexOf(q2)>=0;
+  });
+  $("#kbList").innerHTML=items.length
+    ? items.map(function(it){
+        return '<button class="kb-item" data-kbi="'+KB.indexOf(it)+'">'
+          +'<div class="g">'+esc(it.grp)+'</div>'
+          +'<div class="t">'+esc(it.title)+'</div>'
+          +'<div class="c">'+esc(it.content)+'</div></button>';
+      }).join("")
+    : '<div class="empty" style="padding:36px 12px"><p>没有匹配的话术</p></div>';
+}
+function kbInsert(i){
+  var it=KB[i]; if(!it) return;
+  var t=$("#chatText");
+  t.value=t.value.trim()? (t.value.replace(/\s+$/,"")+"\n"+it.content) : it.content;
+  autogrow();
+  $("#kbsheet").classList.remove("on");
+  t.focus();
+}
+
+/* ================= 确认 sheet ================= */
+var sheetCb=null, sheetWithText=false;
+function askSheet(title,desc,yesTxt,danger,cb){
+  $("#shTitle").textContent=title;
+  $("#shDesc").innerHTML=desc;
+  var y=$("#shYes"); y.textContent=yesTxt; y.classList.toggle("dg",!!danger);
+  $("#shText").style.display="none"; sheetWithText=false;
+  sheetCb=cb; $("#sheet").classList.add("on");
+}
+function askSheetText(title,desc,placeholder,yesTxt,danger,prefill,cb){
+  $("#shTitle").textContent=title;
+  $("#shDesc").innerHTML=desc;
+  var y=$("#shYes"); y.textContent=yesTxt; y.classList.toggle("dg",!!danger);
+  var t=$("#shText"); t.style.display="block"; t.placeholder=placeholder||""; t.value=prefill||"";
+  sheetWithText=true;
+  sheetCb=cb; $("#sheet").classList.add("on");
+}
+function closeSheet(){ $("#sheet").classList.remove("on"); sheetCb=null; sheetWithText=false; }
+
+/* ================= 写操作 ================= */
+function doOp(op,uid){
+  post("/api/op",{op:op,uid:uid}).then(function(r){
+    toast(r.ok?(r.detail||"已完成"):(r.detail||"操作失败"),r.ok?"ok":"err");
+    refresh();
+  }).catch(function(){});
+}
+function findAct(id){ return ((D&&D.acts)||[]).filter(function(x){return String(x.id)===String(id)})[0]; }
+function actConfirm(id){
+  var it=findAct(id);
+  /* 资金类（重发卡密 / 换货）手机端不给执行：口令的失败计数与锁定活在面板进程内存里，
+     手机上另起一套会削掉「错 5 次锁 15 分钟」的一半；后端同样 fail-closed。
+     这里只给一条去 PC 面板的免密直链，把人引导到该去的地方。 */
+  if(it&&it.funded){
+    askSheet("资金类工单 · 请到 PC 面板执行",
+      "「"+esc(it.title||("工单 #"+id))+"」会真的吐卡密 / 真的发货，需要操作口令。<br>手机上不入口令，请到 PC 值守台执行。",
+      "打开 PC 面板",false,function(){
+        post("/api/link",{target:"panel"}).then(function(r){
+          if(r.ok&&r.url) location.href=r.url;
+          else toast(r.detail||"生成直链失败","err");
+        }).catch(function(){ toast("网络错误","err"); });
+      });
+    return;
+  }
+  askSheetText("执行工单 #"+esc(id),
+    it&&it.text?("AI 拟执行：<b>"+esc(it.text)+"</b><br>可改写后发送；留空按 AI 原文。"):"确认执行该工单？",
+    "改写后发送（留空按 AI 原文）","确认执行",false,"",
+    function(txt){
+      post("/api/act",{id:id,ok:true,text:txt||""}).then(function(r){
+        toast(r.ok?(r.detail||"已执行"):(r.detail||"执行失败"),r.ok?"ok":"err");
+        refresh();
+      }).catch(function(){});
+    });
+}
+function actReject(id){
+  askSheet("驳回工单 #"+esc(id),"驳回后该工单不再等待确认。","驳回",true,function(){
+    post("/api/act",{id:id,ok:false}).then(function(r){
+      toast(r.ok?(r.detail||"已驳回"):(r.detail||"驳回失败"),r.ok?"ok":"err");
+      refresh();
+    }).catch(function(){});
+  });
+}
+function demandSolve(uid,topic){
+  askSheet("标记需求解决","「"+esc(topic)+"」将标记为已解决。","标记解决",false,function(){
+    post("/api/demand",{uid:uid,topic:topic,op:"solve"}).then(function(r){
+      toast(r.ok?(r.detail||"已标记解决"):(r.detail||"操作失败"),r.ok?"ok":"err");
+      refresh();
+    }).catch(function(){});
+  });
+}
+function demandDel(uid,topic){
+  askSheet("删除需求","彻底删除「"+esc(topic)+"」（不可恢复）。","删除",true,function(){
+    post("/api/demand",{uid:uid,topic:topic,op:"delete"}).then(function(r){
+      toast(r.ok?(r.detail||"已删除"):(r.detail||"删除失败"),r.ok?"ok":"err");
+      refresh();
+    }).catch(function(){});
+  });
+}
+function histDel(key){
+  askSheet("删除历史留档","彻底删除该条留档（不可恢复，销账记录将查不回）。","删除",true,function(){
+    post("/api/hist_del",{keys:[key]}).then(function(r){
+      toast(r.ok?(r.detail||"已删除"):(r.detail||"删除失败"),r.ok?"ok":"err");
+      refresh();
+    }).catch(function(){});
+  });
+}
+function togglePause(){
+  var paused=!!(D&&D.paused);
+  if(paused){
+    askSheet("确认恢复","解除急停，<b>AI 恢复自动回复与告警</b>。","确认恢复",false,function(){ doOp("resume",""); });
+  }else{
+    askSheet("确认急停","全局停止 AI 发送（监听与审计继续）。<br>微信发「恢复」或在此可随时恢复。","确认急停",true,function(){ doOp("pause",""); });
+  }
+}
+
+/* ================= 登录 ================= */
+function login(){
+  var u=$("#lu").value.trim(), p=$("#lp").value;
+  if(!u||!p){ toast("请输入账号和密码","err"); return; }
+  post("/api/login",{user:u,pass:p}).then(function(r){
+    if(r.ok){ enter(); toast("欢迎回来，老板","ok"); }
+    else toast(r.detail||"账号或密码错误","err");
+  }).catch(function(){ toast("网络错误","err"); });
+}
+$("#lgo").onclick=login;
+$("#lp").addEventListener("keydown",function(e){ if(e.key==="Enter") login(); });
+$("#lm").onclick=function(){
+  toast("请从微信告警消息里的免密直链进入，或使用账密登录","err");
+};
+
+/* ================= 事件绑定 ================= */
+$$("nav button").forEach(function(b){ b.onclick=function(){ switchTab(b.dataset.tab); }; });
+$("#workSeg").addEventListener("click",function(e){
+  var b=e.target.closest("button[data-seg]"); if(!b) return;
+  state.seg=b.dataset.seg; renderWork();
+});
+$("#refreshBtn").onclick=function(){
+  var box=state.tab==="todo"?$("#todoList"):state.tab==="work"?$("#workList"):null;
+  if(box){
+    var old=box.innerHTML;
+    box.innerHTML='<div class="sk"><i></i><i></i><i></i></div><div class="sk"><i></i><i></i><i></i></div>';
+    refresh();
+    setTimeout(function(){ if(state.logged) renderAll(); },600);
+  }else{ refresh(); toast("已刷新","ok"); }
+};
+$("#haltBtn").onclick=togglePause;
+$("#chatBack").onclick=closeChat;
+$("#chatKb").onclick=kbOpen;
+$("#sendBtn").onclick=sendMsg;
+$("#chatText").addEventListener("input",autogrow);
+$("#chatText").addEventListener("keydown",function(e){
+  if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); sendMsg(); }
+});
+$("#sheetMask").onclick=closeSheet;
+$("#shNo").onclick=closeSheet;
+$("#shYes").onclick=function(){
+  if(!sheetCb) return;
+  var cb=sheetCb, txt=sheetWithText?$("#shText").value:"";
+  closeSheet();
+  cb(txt);
+};
+$("#kbMask").onclick=function(){ $("#kbsheet").classList.remove("on"); };
+$("#kbClose").onclick=function(){ $("#kbsheet").classList.remove("on"); };
+$("#kbSearch").addEventListener("input",function(){ renderKB(this.value); });
+$("#kbList").addEventListener("click",function(e){
+  var b=e.target.closest("[data-kbi]"); if(!b) return;
+  kbInsert(+b.dataset.kbi);
+});
+$("#genLink").onclick=function(){
+  post("/api/link").then(function(r){
+    if(r.ok&&r.url){
+      askSheetText("免密直链","一次性有效 · 30 分钟 · 请勿转发<br>复制后发到微信自己：","直链","复制链接",false,r.url,function(txt){
+        copyText(txt||r.url);
+      });
+    }else toast(r.detail||"生成失败","err");
+  }).catch(function(){ toast("网络错误","err"); });
+};
+function copyText(t){
+  function done(){ toast("已复制到剪贴板","ok"); }
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(t).then(done).catch(function(){ fallback(); });
+  }else fallback();
+  function fallback(){
+    var ta=document.createElement("textarea");
+    ta.value=t; ta.style.position="fixed"; ta.style.opacity="0";
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand("copy"); done(); }catch(e){ toast("复制失败，请手动复制","err"); }
+    document.body.removeChild(ta);
+  }
+}
+$("#logout").onclick=function(){
+  post("/api/logout").then(function(){ location.reload(); }).catch(function(){ location.reload(); });
+};
+
+/* 列表事件委托 */
+$("#views").addEventListener("click",function(e){
+  var t=e.target;
+  var opb=t.closest("[data-op]");
+  if(opb){
+    e.stopPropagation();
+    var uid=opb.dataset.uid;
+    askSheet("确认接管 "+esc(uid),"你将亲自接手，督办停止，<b>AI 延长 30 分钟不抢话</b>。","确认接管",false,function(){ doOp("takeover",uid); });
+    return;
+  }
+  var actb=t.closest("[data-act]");
+  if(actb){ e.stopPropagation(); actConfirm(actb.dataset.act); return; }
+  var rjb=t.closest("[data-reject]");
+  if(rjb){ e.stopPropagation(); actReject(rjb.dataset.reject); return; }
+  var solb=t.closest("[data-solve]");
+  if(solb){ e.stopPropagation(); demandSolve(solb.dataset.uid,solb.dataset.topic); return; }
+  var delb=t.closest("[data-del]");
+  if(delb){ e.stopPropagation(); demandDel(delb.dataset.uid,delb.dataset.topic); return; }
+  var hdb=t.closest("[data-histdel]");
+  if(hdb){ e.stopPropagation(); histDel(hdb.dataset.histdel); return; }
+  var openb=t.closest("[data-open]");
+  if(openb){
+    e.stopPropagation();
+    var ouid=openb.dataset.open;
+    var need=((D&&D.needs)||[]).filter(function(x){return String(x.uid)===String(ouid)})[0]||null;
+    openChat(ouid,{from:need?"todo":"session",need:need});
+    return;
+  }
+  var card=t.closest("[data-chat]");
+  if(card){
+    var cuid=card.dataset.chat;
+    var need2=((D&&D.needs)||[]).filter(function(x){return String(x.uid)===String(cuid)})[0]||null;
+    openChat(cuid,{from:need2?"todo":"session",need:need2});
+  }
+});
+/* 告警行点击 → 打开该客户对话 */
+$("#alertList").addEventListener("click",function(e){
+  var row=e.target.closest("[data-open]"); if(!row) return;
+  openChat(row.dataset.open,{from:"session",need:null});
+});
+/* 对话图片 → 灯箱 */
+$("#chatMsgs").addEventListener("click",function(e){
+  var im=e.target.closest("img[data-img]"); if(!im) return;
+  $("#lbImg").src=im.src; $("#lightbox").classList.add("on");
+});
+$("#lightbox").onclick=function(){ $("#lightbox").classList.remove("on"); };
+
+/* 主题切换 */
+$("#themeBtn").onclick=function(e){ e.stopPropagation(); $("#themepop").classList.toggle("on"); };
+document.addEventListener("click",function(e){
+  if(!e.target.closest("#themepop")&&!e.target.closest("#themeBtn")) $("#themepop").classList.remove("on");
+});
+$$("#themepop button, .theme-pick button").forEach(function(b){
+  b.onclick=function(){ setTheme(b.dataset.t); $("#themepop").classList.remove("on"); };
+});
+
+/* ================= 启动 ================= */
+boot();
+</script>
+</body>
+</html>

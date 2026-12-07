@@ -1,0 +1,7 @@
+# 默认所有者：所有文件变更至少需要仓库维护者知悉
+* @SuiDiFi
+
+# 系统更新 / 发布流程相关改动需额外关注
+/dev/panel_update.py @SuiDiFi
+/dev/SYSTEM_UPDATE_CONTRACT.md @SuiDiFi
+/.github/ @SuiDiFi

@@ -1,0 +1,73 @@
+# ===== 公开仓库白名单 =====
+# 默认忽略一切，只放行下列源码、文档与协作配置。
+# 原则：生产源码 + 构建/测试 + 文档进库；运行态数据、密钥、快照、截图不进库。
+/*
+
+!/.gitignore
+!/README.md
+!/LICENSE
+!/CONTRIBUTING.md
+
+# ---------- GitHub 协作配置 ----------
+!/.github/
+/.github/*
+!/.github/CODEOWNERS
+!/.github/PULL_REQUEST_TEMPLATE.md
+!/.github/ISSUE_TEMPLATE/
+/.github/ISSUE_TEMPLATE/*
+!/.github/ISSUE_TEMPLATE/bug_report.md
+!/.github/ISSUE_TEMPLATE/feature_request.md
+!/.github/ISSUE_TEMPLATE/config.yml
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/ci.yml
+
+# ---------- 值守台源码 ----------
+!/dev/
+/dev/*
+!/dev/*.py
+!/dev/*.html
+!/dev/*.md
+!/dev/*.php
+
+# 部署源与线上 AI 模块
+!/dev/_deploy/
+/dev/_deploy/*
+!/dev/_deploy/kefu_watch.py
+!/dev/_deploy/kefu_clawbot_daemon.py
+!/dev/_deploy/ai/
+/dev/_deploy/ai/*
+!/dev/_deploy/ai/*.py
+!/dev/_deploy/ai/*.json
+
+# 前端 token 与手机端
+!/dev/static/
+/dev/static/*
+!/dev/static/*.css
+!/dev/mobile/
+/dev/mobile/*
+!/dev/mobile/index.html
+
+# ---------- 明令禁止入库（即使被白名单命中也排除） ----------
+dev/state/
+dev/presence.json
+dev/_test_orders.json
+dev/_out.txt
+dev/_pk.txt
+dev/shots_*/
+dev/baseline/
+dev/design/
+snapshot/
+corpus/
+面板截图/
+HANDOVER.md
+*.md.bak_*
+**/__pycache__/
+*.pyc
+*.pyo
+*.log
+*.key
+*.pem
+*.cnf
+_creds.json
+state/

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 贡献与发布流程
+    url: https://github.com/SuiDiFi/ai-kefu-duty-panel/blob/main/CONTRIBUTING.md
+    about: 分支命名、提交规范、PR 与代码审查流程
+  - name: 系统更新统一契约
+    url: https://github.com/SuiDiFi/ai-kefu-duty-panel/blob/main/dev/SYSTEM_UPDATE_CONTRACT.md
+    about: 权限、状态、日志、回滚与两系统一致性要求

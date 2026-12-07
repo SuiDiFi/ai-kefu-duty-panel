@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: 语法与更新引擎自测
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 设置 Node（前端语法检查）
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Python 语法检查
+        run: python -m compileall -q dev
+
+      - name: 前端 JS / CSS 语法检查
+        run: python dev/_check_syntax.py _page_v5.html
+
+      - name: 系统更新引擎自测
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          python dev/_test_panel_update.py

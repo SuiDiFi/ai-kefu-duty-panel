@@ -1,0 +1,523 @@
+# -*- coding: utf-8 -*-
+"""panel_update.py — 值守台后台「系统更新」引擎（2026-12-07）
+
+设计要点：
+1. 只接受「已合并 PR」：更新前必须给出 PR 编号或合并提交 SHA，并校验它是 merge commit
+   且已存在于远端分支上。直接推代码 / 未走 PR 的提交一律拒绝。
+2. 真更新跑在**独立 worker 进程**：更新会重启 kefu-panel 自己，
+   若放在面板线程里，进程一重启状态就丢了。面板只负责校验 + 拉起 worker，
+   之后通过 state/log 文件回显进度（SSE 只做提醒，轮询才是真相）。
+3. 失败自动回滚：打 git tag 备份 → 拉代码 → 语法自检 → 重启 → 健康检查；
+   任一步失败就 reset --hard 回备份 tag 并重启，再失败则落告警文件 + 可选 webhook。
+4. 无通用 shell 执行面：所有命令都是固定白名单，PR 参数正则校验后才进 git 参数。
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+ST = os.path.join(BASE, "state")
+CFG_FILE = os.path.join(ST, "system_update.json")
+STATE_FILE = os.path.join(ST, "system_update_state.json")
+LOG_FILE = os.path.join(ST, "system_update.log")
+ALERT_FILE = os.path.join(ST, "system_update_alert.json")
+JOB_PREFIX = "system_update_job_"
+LOG_MAX = 500
+PHASES = ("idle", "precheck", "backup", "pull", "verify", "restart",
+          "health", "success", "rollback", "rolled_back", "failed")
+
+DEFAULT_CFG = {
+    "enabled": True,
+    "system": "kefu_panel",
+    "repo_dir": BASE,
+    "branch": "master",
+    "remote": "origin",
+    "services": ["kefu-panel.service"],
+    "health_url": "http://127.0.0.1:8899/api/session",
+    "allowed_users": [],          # 空 = 所有已登录管理员（面板只有一个管理员账号）
+    "alert_webhook": "",          # 可选：失败/回滚失败时 POST JSON，不放任何密钥
+    "health_wait_sec": 60,
+}
+DEFAULT_STATE = {
+    "phase": "idle", "running": False, "pid": 0, "action": "",
+    "pr": "", "operator": "", "from_sha": "", "to_sha": "", "backup_tag": "",
+    "started_at": "", "ended_at": "", "last_ok": None, "last_detail": "",
+}
+
+
+def _now():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _read(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _write(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp." + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False)
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+
+
+def _cfg():
+    d = _read(CFG_FILE, {})
+    out = dict(DEFAULT_CFG)
+    if isinstance(d, dict):
+        out.update(d)
+    return out
+
+
+def _state():
+    d = _read(STATE_FILE, {})
+    out = dict(DEFAULT_STATE)
+    if isinstance(d, dict):
+        out.update(d)
+    return out
+
+
+def _clean(text, limit=400):
+    """日志脱敏：任何 token/pass/key/secret=xxx 都只留键名；超长截断。"""
+    s = str(text or "")
+    s = re.sub(r"(?i)\b(token|passwd|password|pass|secret|api[_-]?key|key)=([^\s&'\"]+)",
+               r"\1=***", s)
+    lines = [x[:200] for x in s.splitlines() if x.strip()]
+    return "\n".join(lines[-12:])[:limit]
+
+
+def _log(step, text, level="info"):
+    """追加一条 JSONL 日志；id 取现有最大值 +1（worker 与面板不同进程，不用内存计数）。"""
+    try:
+        items = _logs(0)
+        nid = (items[-1].get("id") or 0) + 1 if items else 1
+    except Exception:
+        nid = 1
+    row = {"id": nid, "at": _now(), "step": step,
+           "level": level, "text": _clean(text)}
+    os.makedirs(ST, exist_ok=True)
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        try:
+            os.chmod(LOG_FILE, 0o600)
+        except Exception:
+            pass
+        # 控制体积：只留最近 LOG_MAX 条
+        if nid % 50 == 0:
+            allrows = _logs(0)
+            if len(allrows) > LOG_MAX:
+                with open(LOG_FILE, "w", encoding="utf-8") as f:
+                    for r in allrows[-LOG_MAX:]:
+                        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return row
+
+
+def _logs(since=0):
+    out = []
+    try:
+        with open(LOG_FILE, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(r, dict) and int(r.get("id") or 0) > int(since or 0):
+                    out.append(r)
+    except Exception:
+        pass
+    return out[-LOG_MAX:]
+
+
+def _cmd(args, cwd=None, timeout=120):
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"   # 绝不弹交互凭证
+    env["LC_ALL"] = "C"
+    try:
+        p = subprocess.run(list(args), cwd=cwd or BASE, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, timeout=timeout)
+        return p.returncode, _clean(p.stdout)
+    except subprocess.TimeoutExpired:
+        return 124, "命令超时（%ss）" % timeout
+    except Exception as e:
+        return 125, _clean(str(e))
+
+
+def _git(repo, *args, timeout=90):
+    return _cmd(["git"] + list(args), cwd=repo, timeout=timeout)
+
+
+def _alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except Exception:
+        return False
+
+
+def _resolve_pr(repo, pr, remote, branch):
+    """PR 编号 / 合并提交 SHA → 提交哈希。找不到或不是 merge commit 就报错。"""
+    s = str(pr or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Za-z\-]{1,40}", s):
+        return False, "PR 只能填数字编号或提交 SHA（1-40 位字母数字/横线）", ""
+    sha = ""
+    if re.fullmatch(r"[0-9a-fA-F]{7,40}", s):
+        rc, out = _git(repo, "rev-parse", "--verify", s + "^{commit}")
+        if rc == 0:
+            sha = out.strip().splitlines()[-1] if out.strip() else ""
+    if not sha and s.isdigit():
+        rc, out = _git(repo, "log", "--all", "--grep=#" + s, "--format=%H", "-n", "5")
+        if rc == 0 and out.strip():
+            sha = out.strip().splitlines()[0]
+    if not sha:
+        return False, "找不到该 PR 对应的提交：%s（确认已合并并 fetch 过）" % s, ""
+    # merge commit 至少两个父提交；直接提交（绕过 PR）一律拒绝
+    rc, out = _git(repo, "rev-list", "--parents", "-n", "1", sha)
+    parts = (out or "").split()
+    if rc != 0 or len(parts) < 3:
+        return False, "该提交不是 PR 合并提交，拒绝部署（所有改动必须走 PR）", ""
+    # 必须已经落在远端目标分支上
+    rc, _ = _git(repo, "merge-base", "--is-ancestor", sha, remote + "/" + branch)
+    if rc != 0:
+        return False, "该合并提交不在 %s/%s 上，拒绝部署" % (remote, branch), ""
+    return True, "已校验 PR 合并提交", sha[:12]
+
+
+def visible(user=None, admin_user=""):
+    cfg = _cfg()
+    if not cfg.get("enabled"):
+        return False
+    allow = cfg.get("allowed_users") or []
+    if not allow:
+        return True            # 面板只有管理员账号，登录闸门已挡住其他人
+    who = user or admin_user
+    return bool(who) and who in allow
+
+
+def status(user=None, admin_user=""):
+    cfg = _cfg()
+    st = _state()
+    if st.get("running") and st.get("pid") and not _alive(st["pid"]):
+        st["running"] = False
+        st["phase"] = "failed"
+        st["last_detail"] = "更新进程意外退出，请查看日志并人工确认"
+        _write(STATE_FILE, st)
+    head, dirty = "", False
+    repo = cfg.get("repo_dir") or BASE
+    rc, out = _git(repo, "rev-parse", "--short", "HEAD", timeout=15)
+    if rc == 0:
+        head = out.strip().splitlines()[-1] if out.strip() else ""
+    rc, out = _git(repo, "status", "--porcelain", "--untracked-files=no", timeout=15)
+    dirty = bool(out.strip()) if rc == 0 else True
+    return {
+        "visible": visible(user, admin_user),
+        "enabled": bool(cfg.get("enabled")),
+        "system": cfg.get("system") or "kefu_panel",
+        "branch": cfg.get("branch") or "master",
+        "head": head, "dirty": dirty,
+        "phase": st.get("phase") or "idle",
+        "running": bool(st.get("running")),
+        "action": st.get("action") or "", "pr": st.get("pr") or "",
+        "operator": st.get("operator") or "", "backup_tag": st.get("backup_tag") or "",
+        "from_sha": st.get("from_sha") or "", "to_sha": st.get("to_sha") or "",
+        "started_at": st.get("started_at") or "", "ended_at": st.get("ended_at") or "",
+        "last_ok": st.get("last_ok"), "last_detail": st.get("last_detail") or "",
+        "alert": _read(ALERT_FILE, None),
+    }
+
+
+def recent(since=0, user=None, admin_user=""):
+    return {"items": _logs(since), "status": status(user, admin_user)}
+
+
+def _spawn(job):
+    os.makedirs(ST, exist_ok=True)
+    jid = "%d_%d" % (int(time.time()), os.getpid() % 10000)
+    job["id"] = jid
+    _write(os.path.join(ST, JOB_PREFIX + jid + ".json"), job)
+    try:
+        # worker 崩溃也要有痕迹：stderr/stdout 落到 state 文件，不进面板日志
+        errf = open(os.path.join(ST, "system_update_worker.err"), "a", encoding="utf-8")
+        p = subprocess.Popen(
+            [sys.executable, os.path.join(BASE, "panel_update.py"), "--worker", jid],
+            cwd=BASE, stdin=subprocess.DEVNULL, stdout=errf,
+            stderr=subprocess.STDOUT, start_new_session=True)
+        errf.close()
+        return True, str(p.pid)
+    except Exception as e:
+        return False, str(e)
+
+
+def start(pr, operator, confirm, admin_user=""):
+    """HTTP 层调用：校验通过后拉起 worker。返回 (ok, detail)。"""
+    if not visible(admin_user=admin_user):
+        return False, "当前账号无权使用系统更新"
+    cfg = _cfg()
+    st = _state()
+    if st.get("running"):
+        return False, "已有更新任务正在执行（%s），请等它结束" % (st.get("phase") or "运行")
+    if str(confirm or "").strip() not in ("更新", "UPDATE", "update"):
+        return False, "请手动输入「更新」二字确认"
+    repo = cfg.get("repo_dir") or BASE
+    rc, out = _git(repo, "rev-parse", "--is-inside-work-tree", timeout=15)
+    if rc != 0 or "true" not in (out or "").lower():
+        return False, "服务器目录不是 Git 仓库（%s），无法按 PR 流程更新" % repo
+    rc, out = _git(repo, "status", "--porcelain", "--untracked-files=no", timeout=15)
+    if rc != 0 or (out or "").strip():
+        return False, "服务器代码目录有未提交改动，拒绝更新（请先处理或 stash）"
+    # 先 fetch 再校验 PR，避免「刚合并完就点按钮」被过期的 origin/master 误判
+    rc, out = _git(repo, "fetch", cfg.get("remote") or "origin",
+                   cfg.get("branch") or "master", timeout=120)
+    if rc != 0:
+        return False, "拉取远端失败：" + out
+    ok, msg, sha = _resolve_pr(repo, pr, cfg.get("remote") or "origin",
+                               cfg.get("branch") or "master")
+    if not ok:
+        return False, msg
+    rc, cur = _git(repo, "rev-parse", "HEAD", timeout=15)
+    if rc != 0:
+        return False, "读取当前版本失败：" + _clean(cur)
+    job = {"action": "update", "pr": str(pr).strip(), "sha": sha,
+           "operator": operator or "", "from_sha": (cur or "").strip()[:12]}
+    ok, detail = _spawn(job)
+    if not ok:
+        return False, "启动更新进程失败：" + detail
+    _log("start", "已提交更新任务 PR=%s 操作人=%s" % (job["pr"], job["operator"]))
+    return True, "已开始更新，下方日志会实时刷新"
+
+
+def rollback(operator, admin_user=""):
+    """人工回滚（同样拉起独立 worker）。"""
+    if not visible(admin_user=admin_user):
+        return False, "当前账号无权使用系统更新"
+    st = _state()
+    if st.get("running"):
+        return False, "已有更新任务正在执行"
+    tag = st.get("backup_tag") or ""
+    if not tag:
+        return False, "没有可回滚的备份点"
+    ok, detail = _spawn({"action": "rollback", "tag": tag, "operator": operator or ""})
+    if not ok:
+        return False, "启动回滚进程失败：" + detail
+    _log("start", "已提交人工回滚 tag=%s 操作人=%s" % (tag, operator))
+    return True, "已开始回滚，下方日志会实时刷新"
+
+
+def ack_alert():
+    try:
+        os.remove(ALERT_FILE)
+    except Exception:
+        pass
+    return True
+
+
+# ---------------- worker（独立进程，重启面板也不断） ----------------
+
+def _set_state(**kw):
+    st = _state()
+    st.update(kw)
+    _write(STATE_FILE, st)
+
+
+def _alert(reason):
+    cfg = _cfg()
+    row = {"at": _now(), "system": cfg.get("system") or "kefu_panel",
+           "detail": _clean(reason), "phase": (_state().get("phase") or "")}
+    _write(ALERT_FILE, row)
+    _log("alert", "告警：" + row["detail"], "err")
+    url = cfg.get("alert_webhook") or ""
+    if not url:
+        return
+    try:
+        req = urllib.request.Request(
+            url, data=json.dumps(row, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception as e:
+        _log("alert", "告警 webhook 发送失败：" + _clean(str(e)), "warn")
+
+
+def _health(cfg):
+    wait = int(cfg.get("health_wait_sec") or 60)
+    url = cfg.get("health_url") or ""
+    deadline = time.time() + max(10, wait)
+    last = ""
+    while time.time() < deadline:
+        try:
+            r = urllib.request.urlopen(url, timeout=3)
+            r.read(64)
+            if r.status < 500:
+                svcs = cfg.get("services") or []
+                if svcs:
+                    rc, out = _cmd(["systemctl", "is-active"] + list(svcs), timeout=20)
+                    if rc == 0 and "inactive" not in out and "failed" not in out:
+                        return True, "健康检查通过"
+                    last = "HTTP 正常但服务未 active：" + out
+                else:
+                    return True, "健康检查通过"
+        except Exception as e:
+            last = _clean(str(e))
+        time.sleep(3)
+    return False, "健康检查超时：" + (last or "服务未恢复")
+
+
+def _restart(cfg):
+    svcs = cfg.get("services")
+    if svcs == []:          # 显式空列表 = 纯代码更新，不重启（测试/特殊部署用）
+        _log("restart", "配置跳过服务重启")
+        return
+    svcs = svcs or ["kefu-panel.service"]
+    _log("restart", "重启服务：" + " ".join(svcs))
+    rc, out = _cmd(["systemctl", "restart"] + list(svcs), timeout=180)
+    if rc != 0:
+        raise RuntimeError("服务重启失败：" + out)
+    _log("restart", "重启命令已返回")
+
+
+def _rollback_to(tag, cfg, reason):
+    repo = cfg.get("repo_dir") or BASE
+    _log("rollback", "开始自动回滚到 %s（原因：%s）" % (tag, reason), "warn")
+    rc, out = _git(repo, "reset", "--hard", tag, timeout=120)
+    if rc != 0:
+        _alert("回滚失败：git reset --hard %s 失败：%s；原失败：%s" % (tag, out, reason))
+        return False
+    try:
+        _restart(cfg)
+        ok, detail = _health(cfg)
+    except Exception as e:
+        ok, detail = False, str(e)
+    if ok:
+        _log("rollback", "已回滚到 %s 并恢复服务" % tag, "warn")
+        return True
+    _alert("回滚后服务仍未恢复（%s）；备份点 %s；请立即人工介入" % (detail, tag))
+    return False
+
+
+def _worker(jid):
+    job = _read(os.path.join(ST, JOB_PREFIX + jid + ".json"), None)
+    if not isinstance(job, dict):
+        return
+    cfg = _cfg()
+    repo = cfg.get("repo_dir") or BASE
+    action = job.get("action") or "update"
+    started = _now()
+    _set_state(running=True, pid=os.getpid(), action=action, phase="precheck",
+               pr=job.get("pr") or "", operator=job.get("operator") or "",
+               from_sha=job.get("from_sha") or "", to_sha="", backup_tag="",
+               started_at=started, ended_at="", last_ok=None, last_detail="")
+    _log("start", "更新 worker 启动 action=%s pid=%s" % (action, os.getpid()))
+    tag = job.get("tag") or ""
+    from_sha = job.get("from_sha") or ""
+    ok = False
+    try:
+        if action == "rollback":
+            ok = _rollback_to(tag, cfg, "人工触发回滚")
+            _set_state(phase="rolled_back" if ok else "failed", last_ok=False,
+                       ended_at=_now(), last_detail=("已人工回滚到 " + tag) if ok
+                       else "人工回滚失败，请看告警")
+            return
+        # --- precheck ---
+        rc, out = _git(repo, "rev-parse", "--is-inside-work-tree", timeout=15)
+        if rc != 0:
+            raise RuntimeError("不是 Git 仓库：" + out)
+        rc, out = _git(repo, "status", "--porcelain", "--untracked-files=no", timeout=15)
+        if rc != 0 or (out or "").strip():
+            raise RuntimeError("工作区不干净：" + out)
+        rc, out = _git(repo, "fetch", cfg.get("remote") or "origin",
+                       cfg.get("branch") or "master", timeout=120)
+        if rc != 0:
+            raise RuntimeError("拉取远端失败：" + out)
+        ok2, msg, sha = _resolve_pr(repo, job.get("pr"), cfg.get("remote") or "origin",
+                                    cfg.get("branch") or "master")
+        if not ok2:
+            raise RuntimeError(msg)
+        rc, cur = _git(repo, "rev-parse", "HEAD", timeout=15)
+        from_sha = (cur or "").strip()[:12]
+        if sha == from_sha:
+            _set_state(phase="success", last_ok=True, ended_at=_now(),
+                       last_detail="已经是该 PR 的版本，无需更新")
+            _log("verify", "已是目标版本，跳过更新")
+            return
+        # --- backup ---
+        tag = "bak_upd_" + time.strftime("%Y%m%d_%H%M%S")
+        rc, out = _git(repo, "tag", tag, from_sha, timeout=30)
+        if rc != 0:
+            raise RuntimeError("打备份 tag 失败：" + out)
+        _set_state(backup_tag=tag, phase="backup")
+        _log("backup", "备份点：" + tag)
+        # --- pull ---
+        _set_state(phase="pull")
+        rc, out = _git(repo, "merge", "--ff-only", sha, timeout=120)
+        if rc != 0:
+            raise RuntimeError("合并 PR 失败：" + out)
+        _set_state(to_sha=sha)
+        _log("pull", "已更新到 " + sha)
+        # --- verify：改了哪些 .py 就编译哪些 ---
+        _set_state(phase="verify")
+        rc, out = _git(repo, "diff", "--name-only", from_sha + ".." + sha, timeout=30)
+        changed = [x.strip() for x in (out or "").splitlines()
+                   if x.strip().endswith(".py") and "/" not in x.strip()]
+        for name in changed:
+            rc2, out2 = _cmd([sys.executable, "-m", "py_compile", os.path.join(repo, name)],
+                             timeout=60)
+            if rc2 != 0:
+                raise RuntimeError("语法自检失败：" + name + " " + out2)
+        _log("verify", "语法自检通过（%d 个 py 文件）" % len(changed))
+        # --- restart + health ---
+        _set_state(phase="restart")
+        _restart(cfg)
+        _set_state(phase="health")
+        ok, detail = _health(cfg)
+        if not ok:
+            raise RuntimeError(detail)
+        _log("health", "健康检查通过")
+        _set_state(phase="success", running=False, pid=0, last_ok=True,
+                   ended_at=_now(), last_detail="更新成功 → " + sha)
+    except Exception as e:
+        reason = _clean(str(e))
+        _log("error", "更新失败：" + reason, "err")
+        if tag and from_sha:
+            ok = _rollback_to(tag, cfg, reason)
+            _set_state(phase="rolled_back" if ok else "failed", last_ok=False,
+                       ended_at=_now(), last_detail=("失败后已自动回滚到 " + tag) if ok
+                       else "自动回滚失败，请立即人工介入")
+        else:
+            _alert("更新失败且没有备份点：" + reason)
+            _set_state(phase="failed", last_ok=False, ended_at=_now(),
+                       last_detail="更新失败（无备份点）：" + reason)
+    finally:
+        _set_state(running=False, pid=0)
+        try:
+            os.remove(os.path.join(ST, JOB_PREFIX + jid + ".json"))
+        except Exception:
+            pass
+
+
+def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--worker":
+        _worker(sys.argv[2])
+    else:
+        print("panel_update.py --worker <job_id>", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
