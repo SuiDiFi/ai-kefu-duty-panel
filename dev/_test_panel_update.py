@@ -100,6 +100,7 @@ try:
     assert st["backup_tag"].startswith("bak_upd_"), st
     assert open(os.path.join(REPO, "app.py")).read() == "V1 = 2\n"
     assert U._logs(0) and st["alert"] is None
+    tag1 = st["backup_tag"]
 
     # 2) 带语法错误的 PR → 自检失败 → 自动回滚
     merge_pr(124, "def broken(:\n", "bad")
@@ -109,6 +110,7 @@ try:
                         "operator": "tester", "from_sha": head[:12]})
     print("case2:", st["phase"], st["last_detail"])
     assert st["phase"] == "rolled_back", st
+    assert st["backup_tag"] != tag1, "秒内连续更新的备份 tag 重名了"
     assert open(os.path.join(REPO, "app.py")).read() == "V1 = 2\n", "没有回滚到上一版"
     assert st["alert"] is None, "自动回滚成功不应告警"
 

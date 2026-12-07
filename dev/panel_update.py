@@ -456,8 +456,15 @@ def _worker(jid):
                        last_detail="已经是该 PR 的版本，无需更新")
             _log("verify", "已是目标版本，跳过更新")
             return
-        # --- backup ---
-        tag = "bak_upd_" + time.strftime("%Y%m%d_%H%M%S")
+        # --- backup：tag 必须唯一，秒内连续更新也不能撞名（否则会回滚到旧备份） ---
+        base = "bak_upd_" + time.strftime("%Y%m%d_%H%M%S")
+        tag, n = base, 1
+        while True:
+            rc, _ = _git(repo, "rev-parse", "--verify", "refs/tags/" + tag, timeout=15)
+            if rc != 0:
+                break
+            tag = "%s_%d" % (base, n)
+            n += 1
         rc, out = _git(repo, "tag", tag, from_sha, timeout=30)
         if rc != 0:
             raise RuntimeError("打备份 tag 失败：" + out)
