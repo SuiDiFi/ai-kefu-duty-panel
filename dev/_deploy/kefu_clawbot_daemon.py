@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 kefu_clawbot_daemon.py — 值守台 ⇄ 微信 ClawBot 端到端直连守护进程
@@ -62,6 +62,10 @@ sys.path.insert(0, CLAW_DIR)
 sys.path.insert(0, BASE)
 import wechat_clawbot_push_mcp as iw  # noqa: E402  （iLink 协议脚本，纯标准库）
 import magic_link  # noqa: E402  （免密直链签名）
+try:
+    import push_fmt  # noqa: E402  （短链 + 统一排版）
+except Exception:
+    push_fmt = None
 
 ST = os.path.join(BASE, "state")
 LOGS = os.path.join(BASE, "logs")
@@ -481,7 +485,11 @@ def build_link():
         return ("直链未配置外网地址（当前 %s，仅本机可达）。\n"
                 "请在 config.json -> webhook.clawbot.magic_base_url 或环境变量 "
                 "MAGIC_BASE_URL 配置面板外网地址后重试。" % bu)
-    url = magic_link.link(panel_user(), evt="")
+    url = push_fmt.magic_short(panel_user()) if push_fmt else ""
+    if not url:
+        url = magic_link.link(panel_user(), evt="")
+    if push_fmt:
+        return push_fmt.link_block(url)
     return ("【值守台免密直链 · 手机端】30 分钟内有效，仅限一次，请勿转发：\n%s" % url)
 
 
@@ -519,6 +527,26 @@ def build_aftersale(arg=""):
         return AA.digest_pending_codes()
     except Exception as e:
         return "整理出错：%s" % str(e)[:100]
+
+
+def build_aftersale_sources(arg=""):
+    """「售后」命令新版：按卡密货源渠道分批，返回 [(渠道标签, 正文), ...]。
+
+    每条消息只含一个上家的卡密，前面带渠道标签；老板可直接转发给对应上家，
+    不再自己按前缀/商品猜是谁家的。
+    """
+    try:
+        import panel_aftersale_ai as AA
+    except Exception as e:
+        return [("售后模块不可用", "售后模块不可用：%s" % str(e)[:80])]
+    try:
+        parts = AA.digest_pending_sources()
+    except Exception as e:
+        return [("整理出错", "整理出错：%s" % str(e)[:100])]
+    out = []
+    for src, text in parts:
+        out.append((src, "【售后 · %s】\n%s" % (src, text)))
+    return out
 
 
 def build_prep(arg=""):
@@ -611,7 +639,11 @@ def op_takeover(uid):
         uid, "" if in_q else "（原本就不在队列）", hm(until))
     bu = magic_link.base_url()
     if not bu.startswith("http://127.0.0.1") and not bu.startswith("http://localhost"):
-        msg += "\n值守台直链(30分钟一次性)：\n%s" % magic_link.link(panel_user(), evt="")
+        url = push_fmt.magic_short(panel_user()) if push_fmt else ""
+        if not url:
+            url = magic_link.link(panel_user(), evt="")
+        msg += "\n\n" + (push_fmt.link_block(url) if push_fmt else
+                         "值守台直链(30分钟一次性)：\n%s" % url)
     else:
         msg += "\n（直链未配置外网地址，去面板请手动登录）"
     return msg
@@ -762,6 +794,15 @@ def handle_msg(m):
         log("IGNORE non-owner msg from %s" % uid)
         return
     log("CMD from owner | %s" % (text[:100] or "<空文本>"))
+    # 「售后」按货源渠道分批发送（2026-12-09）：一条消息只放一个上家的卡密，
+    # 渠道标签在抬头，老板可直接转发。其余命令仍走原来的单条回复路径。
+    cmd, arg = parse_cmd(t)
+    if cmd == "aftersale":
+        for _i, (_src, _text) in enumerate(build_aftersale_sources(arg)):
+            if _i:
+                time.sleep(1)      # 轻微间隔，避免 iLink 连发被限流
+            reply(_text)
+        return
     try:
         out = dispatch(text)
     except Exception as e:

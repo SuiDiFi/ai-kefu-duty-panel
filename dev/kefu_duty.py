@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 kefu_duty.py — 售后「转人工督办」看护 (v1.0)
@@ -210,10 +210,15 @@ def main():
             continue
 
         title = "[售后待接管] 客户%s 已等%s" % (uid, fmt_min(waited))
-        body = ("【客户】%s\n【已等待】%s（自 %s 转人工）\n【转人工原因】%s\n"
-                "【客户原话】%s\n【最后一条消息】%s\n【处理入口】%s"
-                % (uid, fmt_min(waited), t["at"] or "-", t["reason"] or "-",
-                   t["user_msg"] or "-", last_customer_msg(uid, kefu_ids) or "-", WORKBENCH))
+        fmt = getattr(kw, "push_fmt", None)
+        body = (fmt.duty(uid, fmt_min(waited), t["at"] or "-", t["reason"] or "-",
+                         t["user_msg"] or "-", last_customer_msg(uid, kefu_ids) or "-",
+                         WORKBENCH)
+                if fmt else
+                ("【客户】%s\n【已等待】%s（自 %s 转人工）\n【转人工原因】%s\n"
+                 "【客户原话】%s\n【最后一条消息】%s\n【处理入口】%s"
+                 % (uid, fmt_min(waited), t["at"] or "-", t["reason"] or "-",
+                    t["user_msg"] or "-", last_customer_msg(uid, kefu_ids) or "-", WORKBENCH)))
         if args.dry_run:
             log("[dry-run] would push stage=%d | %s\n%s" % (stage, title, body))
         else:

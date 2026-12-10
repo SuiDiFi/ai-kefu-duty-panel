@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 kefu_panel.py — 怪兽商城 AI 值守台 (v3.0)
@@ -78,6 +78,10 @@ try:
     import panel_update                       # noqa: F401  管理后台系统更新（PR → 合并 → 点按钮）
 except Exception:
     panel_update = None
+try:
+    import push_fmt                            # noqa: F401  微信推送免密直链的短链跳转
+except Exception:
+    push_fmt = None
 from panel_mall import (  # noqa: F401
     _esc_sql, db_write, sync_speech, speech_list,
     speech_edit, speech_del, _sess_of, customer_info,
@@ -1450,6 +1454,19 @@ class H(BaseHTTPRequestHandler):
                     return
             except Exception:
                 pass
+        # ---- 短链：微信推送里的一键免登录入口，验签仍由目标 magic 令牌负责 ----
+        _pth = urlparse(self.path).path
+        if _pth.startswith("/s/"):
+            _dest = push_fmt.resolve(_pth[3:].strip("/")) if push_fmt is not None else ""
+            if _dest:
+                self.send_response(302)
+                self.send_header("Location", _dest)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._send(404, "链接已失效，请重新获取免密直链", "text/plain; charset=utf-8")
+            return
         if not self._guard():
             return
         p = urlparse(self.path).path
