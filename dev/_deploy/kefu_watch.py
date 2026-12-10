@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 kefu_watch.py - 客服消息监听 + L1 自动回复  (v2.0)
@@ -41,6 +41,10 @@ try:
     import clawbot_push
 except Exception:
     clawbot_push = None
+try:
+    import push_fmt
+except Exception:
+    push_fmt = None
 
 BASE = "/root/kefu_ops"
 EVT_DIR = os.path.join(BASE, "events")
@@ -303,10 +307,14 @@ def push_webhook(cfg, ev):
     wh = cfg.get("webhook") or {}
     typ = (wh.get("type") or "").lower()
     url = (wh.get("url") or "").strip()
-    title = "[客服%s] %s | %s" % (ev["level"], ev["uid"], ev["last_msg"][:40])
+    title = (push_fmt.alert_title(ev["level"], ev["uid"]) if push_fmt
+             else "[客服%s] %s | %s" % (ev["level"], ev["uid"], ev["last_msg"][:40]))
     ctx = "\n".join(["%s %s: %s" % (h["time"][11:16], h["from"], h["msn"][:60]) for h in ev["history"][-6:]])
     body = "【等级】%s\n【用户】%s\n【消息】%s\n【时间】%s\n【最近上下文】\n%s" % (
         ev["level"], ev["uid"], ev["last_msg"], ev["last_time"], ctx)
+    # 微信走新排版 + 短链；原正文保留给 serverchan / 企微兜底，互不影响。
+    bot_link = push_fmt.magic_short(ev.get("uid")) if push_fmt else ""
+    bot_body = push_fmt.watch(ev, bot_link) if bot_link and push_fmt else body
     try:
         # 主出口：easychen/skills · serverchan 技能（send.sh）
         if typ in ("serverchan", "serverchan-skill") or "sctapi.ftqq.com" in url or "push.ft07.com" in url:
@@ -315,7 +323,8 @@ def push_webhook(cfg, ev):
             ok = push_via_serverchan_skill(title, body, opts)
             # 并联通道：微信 ClawBot -> 个人微信（webhook.clawbot.enabled 开启后生效）
             if (wh.get("clawbot") or {}).get("enabled"):
-                push_via_clawbot(title, body, cfg, magic_uid=ev.get("uid"))
+                push_via_clawbot(title, bot_body, cfg,
+                                 magic_uid=(None if bot_link else ev.get("uid")))
             return ok
         # 兜底出口：企业微信机器人 / 通用 JSON
         if not url:

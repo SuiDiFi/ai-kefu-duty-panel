@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """把 v4 后端 + v5 页面 + 登录页拼成 kefu_panel_v5.py。
 
 页面与登录页**不再内联**：单独产出 dev/panel_page.html / dev/panel_login.html，
@@ -997,6 +997,19 @@ steps.append((
     '                    return\n'
     '            except Exception:\n'
     '                pass\n'
+    '        # ---- 短链：微信推送里的一键免登录入口，验签仍由目标 magic 令牌负责 ----\n'
+    '        _pth = urlparse(self.path).path\n'
+    '        if _pth.startswith("/s/"):\n'
+    '            _dest = push_fmt.resolve(_pth[3:].strip("/")) if push_fmt is not None else ""\n'
+    '            if _dest:\n'
+    '                self.send_response(302)\n'
+    '                self.send_header("Location", _dest)\n'
+    '                self.send_header("Cache-Control", "no-store")\n'
+    '                self.send_header("Content-Length", "0")\n'
+    '                self.end_headers()\n'
+    '            else:\n'
+    '                self._send(404, "链接已失效，请重新获取免密直链", "text/plain; charset=utf-8")\n'
+    '            return\n'
     '        if not self._guard():\n            return\n'
     '        p = urlparse(self.path).path',
 ))

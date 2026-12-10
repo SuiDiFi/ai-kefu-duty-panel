@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 kefu_panel.py — 怪兽商城 AI 值守台 (v3.0)
@@ -77,6 +77,10 @@ try:
     import panel_update                       # noqa: F401  管理后台系统更新（PR → 合并 → 点按钮）
 except Exception:
     panel_update = None
+try:
+    import push_fmt                            # noqa: F401  微信推送免密直链的短链跳转
+except Exception:
+    push_fmt = None
 from panel_mall import (  # noqa: F401
     _esc_sql, db_write, sync_speech, speech_list,
     speech_edit, speech_del, _sess_of, customer_info,

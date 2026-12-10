@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 kefu_ai.py — 外挂式 AI 售后坐席  (v1.0, shadow-first)
@@ -832,9 +832,14 @@ def notify(cfg, level, uid, user_msg, lines):
     """复用 serverchan 技能出口推送运营提醒（SendKey 由技能脚本自行读取）。"""
     wh = cfg.get("webhook") or {}
     typ = (wh.get("type") or "").lower()
-    title = "[客服%s] %s | %s" % (level, uid, (user_msg or "")[:40])
+    fmt = getattr(kw, "push_fmt", None)
+    title = fmt.alert_title(level, uid) if fmt else "[客服%s] %s | %s" % (
+        level, uid, (user_msg or "")[:40])
     body = "【用户】%s\n【消息】%s\n【时间】%s\n%s" % (
         uid, user_msg, kw.now_str(), "\n".join(lines))
+    bot_link = fmt.magic_short(uid) if fmt else ""
+    bot_body = fmt.ai(level, uid, user_msg, lines, when=kw.now_str(), link=bot_link) \
+        if bot_link and fmt else body
     if typ in ("serverchan", "serverchan-skill"):
         opts = wh.get("options") or json.dumps(
             {"tags": wh.get("tags", "客服|AI"), "short": title[:40]}, ensure_ascii=False)
@@ -842,7 +847,8 @@ def notify(cfg, level, uid, user_msg, lines):
         # 并联通道：微信 ClawBot -> 个人微信（webhook.clawbot.enabled 开启后生效）
         if (wh.get("clawbot") or {}).get("enabled") and getattr(kw, "clawbot_push", None) is not None:
             try:
-                kw.clawbot_push.push(title, body, cfg=cfg, tag="ai", magic_uid=uid)
+                kw.clawbot_push.push(title, bot_body, cfg=cfg, tag="ai",
+                                     magic_uid=(None if bot_link else uid))
             except Exception as e:
                 log("clawbot push error: %r" % (e,))
         return ok
