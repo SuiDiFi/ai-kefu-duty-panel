@@ -1767,18 +1767,20 @@ body.bigscreen .content{overflow:hidden!important}
           <span class="n">设置</span><i class="dotn" id="dd-sys"></i>
           <svg class="cv" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
         <div class="dpages">
+          <div class="sgrp">账号与安全</div>
+          <button class="nav" data-t="sec" onclick="go('sec')"><svg viewBox="0 0 24 24"><path d="M6 11V8a6 6 0 1 1 12 0v3"/><path d="M5 11h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z"/></svg><span class="n">安全设置</span></button>
+          <!-- 系统更新（2026-12-07）：只走 PR → 合并 → 点按钮，非白名单账号前端不显示 -->
+          <button class="nav" data-t="update" id="nav-update" onclick="go('update')"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.4"/><path d="M20 4v7h-7"/><path d="M12 8v4l3 2"/></svg><span class="n">系统更新</span></button>
+          <div class="sgrp">AI 与运行</div>
           <button class="nav nfold" data-t="auto" onclick="go('auto')"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M4.5 4.5l2 2M17.5 17.5l2 2M3 12h3M18 12h3M4.5 19.5l2-2M17.5 6.5l2-2"/><circle cx="12" cy="12" r="3.6"/></svg><span class="n">接管自动判断</span></button>
           <button class="nav nfold" data-t="aftier" onclick="go('aftier')"><svg viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.6c0 4.3-3 8.1-7.5 9.4-4.5-1.3-7.5-5.1-7.5-9.4V6z"/><path d="M9.3 12.2l1.9 1.9 3.6-3.9"/></svg><span class="n">AI 售后权限</span></button>
           <button class="nav nfold" data-t="sync" onclick="go('sync')"><svg viewBox="0 0 24 24"><path d="M4 8h11l-3-3M20 16H9l3 3"/><path d="M4 8a7 7 0 0 1 11-3M20 16a7 7 0 0 1-11 3"/></svg><span class="n">售后联动</span></button>
-          <button class="nav" data-t="sec" onclick="go('sec')"><svg viewBox="0 0 24 24"><path d="M6 11V8a6 6 0 1 1 12 0v3"/><path d="M5 11h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z"/></svg><span class="n">安全设置</span></button>
           <button class="nav" data-t="model" onclick="go('model')"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg><span class="n">模型接口</span></button>
-          <!-- 访问统计 2026-10-21：埋点后新增，用来决定「哪个功能该留该砍」 -->
-          <button class="nav" data-t="pv" onclick="go('pv')"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="n">访问统计</span></button>
           <!-- 微信机器人（2026-10-25）：推送通道状态与重新授权 -->
           <button class="nav" data-t="clawbot" onclick="go('clawbot')"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-3.4A8 8 0 1 1 21 12z"/><path d="M8.5 12h7M12 8.5v7"/></svg><span class="n">微信机器人</span></button>
-          <!-- 系统更新（2026-12-07）：只走 PR → 合并 → 点按钮，非白名单账号前端不显示 -->
-          <button class="nav" data-t="update" id="nav-update" onclick="go('update')"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.4"/><path d="M20 4v7h-7"/><path d="M12 8v4l3 2"/></svg><span class="n">系统更新</span></button>
-          <!-- 会话流水：2026-10-25 已对老板隐藏（调试用，保留页面与接口） -->
+          <!-- 访问统计 2026-12-22：纯只读自省工具（30天仅5次），从导航隐藏；
+               页面与 /api/pv_stats、埋点全保留，命令面板与 go('pv') 仍可打开。
+               会话流水 stream 同样隐藏（调试用），页面与接口保留。 -->
         </div>
       </div>
     </div>
@@ -1855,12 +1857,16 @@ body.bigscreen .content{overflow:hidden!important}
   <div class="sgrp">AI 训练</div>
   <button onclick="go('kb');sheet()">AI 知识库</button>
   <button onclick="go('coach');sheet()">AI 教练</button>
-  <div class="sgrp">设置</div>
+  <div class="sgrp">设置 · 账号与安全</div>
+  <button onclick="go('sec');sheet()">安全设置</button>
+  <div class="sgrp">设置 · AI 与运行</div>
   <button onclick="go('auto');sheet()">接管自动判断</button>
   <button onclick="go('aftier');sheet()">AI 售后权限</button>
-  <button onclick="go('sec');sheet()">安全设置</button>
-  <button onclick="go('pv');sheet()">访问统计</button>
+  <button onclick="go('sync');sheet()">售后联动</button>
+  <button onclick="go('model');sheet()">模型接口</button>
   <button onclick="go('clawbot');sheet()">微信机器人</button>
+  <!-- 系统更新 / 访问统计 已隐藏入口：go('update') / go('pv') 仍可达 -->
+
   <div class="sgrp">数据大屏</div>
   <button onclick="go('big');sheet()">AI 智能数据大屏</button>
   <button onclick="togglePause();sheet()" id="spause">急停 AI</button>
@@ -1887,7 +1893,7 @@ body.bigscreen .content{overflow:hidden!important}
 <div class="kbhp" id="kbhp" onclick="if(event.target===this)kbHelp(0)">
   <div class="kcard">
     <h3>键盘快捷键</h3>
-    <div class="kr"><kbd>Alt</kbd><kbd>1</kbd>~<kbd>4</kbd><span>切工作域（工作台 / 数据洞察 / AI 训练 / 设置）</span></div>
+    <div class="kr"><kbd>Alt</kbd><kbd>1</kbd>~<kbd>4</kbd><span>切工作域（数据大屏 / 工作台 / AI 训练 / 设置）</span></div>
     <div class="kr"><kbd>1</kbd>~<kbd>9</kbd><span>在当前工作域内按顺序切换页面（编号见顶栏页签）</span></div>
     <div class="kr"><kbd>↑</kbd><kbd>↓</kbd><span>处理台：在队列里上下选择客户</span></div>
     <div class="kr"><kbd>Enter</kbd><span>处理台：跳到回复输入框</span></div>
@@ -5327,7 +5333,10 @@ var DOMAINS=[
     但对排查「AI 刚才为什么这么答」有用 → **只从界面隐藏，保留页面与接口**，
     需要时仍可用 go('stream') 打开（例如我排查问题时）。
     所以这里 tabs 里不再列 stream。 */
- {id:'sys',name:'设置',    def:'sec',  tabs:['sec','auto','aftier','sync','model','pv','clawbot']}
+ /* 2026-12-22 重构：设置域按职能分两组（账号与安全 / AI 与运行），
+    隐藏 pv（纯只读自省，30天5次）。页面/接口全保留，命令面板与 go('pv') 仍可达。
+    update 不进 tabs：updHide 只藏侧栏按钮，进 tabs 会对非白名单账号泄漏入口。 */
+ {id:'sys',name:'设置',    def:'sec',  tabs:['sec','auto','aftier','sync','model','clawbot']}
 ];
 var NAVS=[],DOM_OF={},DOM_OBJ={};
 (function(){for(var i=0;i<DOMAINS.length;i++){var D=DOMAINS[i];DOM_OBJ[D.id]=D;
