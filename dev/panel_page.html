@@ -7455,7 +7455,7 @@ function updBanner(st){
   '<br>备份点 '+S(st.backup_tag||'—')+'<br>'+updSteps(st.phase)+'</div>';
  if(st.phase==='failed')return '<div class="upd-banner bad"><b>更新失败且未自动恢复</b> · '+S(st.last_detail||'')+
   '<br>备份点 '+S(st.backup_tag||'—')+'<br>'+updSteps(st.phase)+'</div>';
- return '<div class="upd-banner">当前版本 '+S(st.head||'—')+' · 分支 '+S(st.branch||'—')+
+ return '<div class="upd-banner">当前版本 '+S(st.version||st.head||'—')+' · 分支 '+S(st.branch||'—')+
   ' · 尚未执行更新。所有改动必须先提 PR，合并后在这里点「更新」。</div>';}
 function renderUpdate(){
  var b=document.getElementById('t-update');if(!b)return;
@@ -7473,6 +7473,9 @@ function renderUpdate(){
     '<button class="btn pri" onclick="updStart()">更新</button>'+
     '<button class="btn" onclick="updRollback()">回滚到上一备份</button>')+
   '</div></div>'+
+  card('升级说明','当前版本改动了什么 · 更新前先看清',
+    '<div id="upd_release"><div class="svc"><span>状态</span><span>读取中…</span></div></div>',
+    '')+
   card('执行日志','每 2 秒刷新；更新重启面板后仍可继续查看',
     '<div class="upd-log" id="upd_log"></div>')+
   '</div>';
@@ -7483,10 +7486,17 @@ function updPaint(){
  var info=document.getElementById('upd_info');
  if(info)info.innerHTML=
   '<div class="svc"><span>系统</span><span>'+S(st.system||'—')+'</span></div>'+
-  '<div class="svc"><span>分支 / 版本</span><span>'+S(st.branch||'—')+' · '+S(st.head||'—')+'</span></div>'+
+  '<div class="svc"><span>版本</span><span>'+S(st.version||st.head||'—')+'</span></div>'+
+  '<div class="svc"><span>分支 / 提交</span><span>'+S(st.branch||'—')+' · '+S(st.head||'—')+'</span></div>'+
   '<div class="svc"><span>代码状态</span><span>'+(st.dirty?pill('有未提交改动','wn'):pill('干净','ok'))+'</span></div>'+
   '<div class="svc"><span>备份点</span><span>'+S(st.backup_tag||'—')+'</span></div>'+
   '<div class="svc"><span>最近一次</span><span>'+S((st.ended_at||'—')+' '+(st.last_detail||''))+'</span></div>';
+ var rel=document.getElementById('upd_release');
+ if(rel){
+  var notes=(st.release_notes||[]);
+  rel.innerHTML='<div class="svc"><span>版本</span><span>'+S(st.version||'—')+'</span></div>'+
+   (notes.length?notes.map(function(x){return '<div class="note">· '+S(x)+'</div>';}).join('')
+    :'<div class="note">暂无升级说明（RELEASE_NOTES.md 未配置）</div>');}
  var log=document.getElementById('upd_log');
  if(log){
   log.innerHTML=__updLog.length?__updLog.map(function(r){

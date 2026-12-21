@@ -24,6 +24,7 @@ import urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 ST = os.path.join(BASE, "state")
+RELEASE_FILE = os.path.join(BASE, "RELEASE_NOTES.md")
 CFG_FILE = os.path.join(ST, "system_update.json")
 STATE_FILE = os.path.join(ST, "system_update_state.json")
 LOG_FILE = os.path.join(ST, "system_update.log")
@@ -201,6 +202,31 @@ def _resolve_pr(repo, pr, remote, branch):
     return True, "已校验 PR 合并提交", sha[:12]
 
 
+def _release():
+    """读 RELEASE_NOTES.md 顶部一段：返回 (版本号, 升级说明行列表)。读不到返回空。"""
+    try:
+        with open(RELEASE_FILE, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except Exception:
+        return "", []
+    title, notes = "", []
+    started = False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("## "):
+            if started:
+                break
+            title = s[3:].strip()
+            started = True
+            continue
+        if started and s.startswith("- "):
+            notes.append(s[2:].strip())
+        elif started and s and not s.startswith("#"):
+            # 段落正文里的非列表行也收进来（说明可能不是列表）
+            notes.append(s)
+    return title, notes[:8]
+
+
 def visible(user=None, admin_user=""):
     cfg = _cfg()
     if not cfg.get("enabled"):
@@ -221,6 +247,7 @@ def status(user=None, admin_user=""):
         st["last_detail"] = "更新进程意外退出，请查看日志并人工确认"
         _write(STATE_FILE, st)
     head, dirty = "", False
+    version, release_notes = _release()
     repo = cfg.get("repo_dir") or BASE
     rc, out = _git(repo, "rev-parse", "--short", "HEAD", timeout=15)
     if rc == 0:
@@ -233,6 +260,7 @@ def status(user=None, admin_user=""):
         "system": cfg.get("system") or "kefu_panel",
         "branch": cfg.get("branch") or "master",
         "head": head, "dirty": dirty,
+        "version": version, "release_notes": release_notes,
         "phase": st.get("phase") or "idle",
         "running": bool(st.get("running")),
         "action": st.get("action") or "", "pr": st.get("pr") or "",

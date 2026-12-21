@@ -126,6 +126,14 @@ try:
     ok, msg, sha = U._resolve_pr(REPO, direct[:12], "origin", "master")
     assert ok is False and "不是 PR 合并提交" in msg, msg
 
+    # 3.5) 版本与升级说明：读真实 RELEASE_NOTES.md 顶部一段
+    ver, notes = U._release()
+    assert ver.startswith("v5."), "版本号没读到：" + ver
+    assert notes and any("短链" in n for n in notes), "升级说明没读到：" + str(notes)
+    stt = U.status()
+    assert stt.get("version") == ver and stt.get("release_notes") == notes, "status 未带版本/说明"
+    print("release notes:", ver, len(notes), "lines")
+
     # 4) 验证真实面板用的 Popen 拉起路径（worker 能独立写状态文件）
     shutil.copy(os.path.join(HERE, "panel_update.py"), os.path.join(TMP, "panel_update.py"))
     before = set(os.listdir(U.ST))
