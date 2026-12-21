@@ -38,7 +38,7 @@ DEFAULT_CFG = {
     "enabled": True,
     "system": "kefu_panel",
     "repo_dir": BASE,
-    "branch": "master",
+    "branch": "main",
     "remote": "origin",
     "services": ["kefu-panel.service"],
     "health_url": "http://127.0.0.1:8899/api/session",
@@ -190,11 +190,17 @@ def _resolve_pr(repo, pr, remote, branch):
             sha = out.strip().splitlines()[0]
     if not sha:
         return False, "找不到该 PR 对应的提交：%s（确认已合并并 fetch 过）" % s, ""
-    # merge commit 至少两个父提交；直接提交（绕过 PR）一律拒绝
+    # 允许两类提交：① 真 merge commit（≥2 父）；② squash 合并（仓库用 squash，
+    # 提交标题带 (#123)，是 PR 合并的产物）。其它直推提交一律拒绝。
     rc, out = _git(repo, "rev-list", "--parents", "-n", "1", sha)
     parts = (out or "").split()
-    if rc != 0 or len(parts) < 3:
-        return False, "该提交不是 PR 合并提交，拒绝部署（所有改动必须走 PR）", ""
+    is_merge = rc == 0 and len(parts) >= 3
+    is_squash = False
+    if not is_merge:
+        rc2, msg = _git(repo, "log", "-1", "--format=%s", sha)
+        is_squash = rc2 == 0 and re.search(r"\(#\d+\)", msg or "") is not None
+    if not (is_merge or is_squash):
+        return False, "该提交不是 PR 合并提交（merge 或带 (#编号) 的 squash），拒绝部署", ""
     # 必须已经落在远端目标分支上
     rc, _ = _git(repo, "merge-base", "--is-ancestor", sha, remote + "/" + branch)
     if rc != 0:
@@ -516,6 +522,13 @@ def _worker(jid):
             if rc2 != 0:
                 raise RuntimeError("语法自检失败：" + name + " " + out2)
         _log("verify", "语法自检通过（%d 个 py 文件）" % len(changed))
+        # --- deploy：把仓库 dev/ 下运行文件同步到线上平铺目录（只动白名单，不碰 state/）---
+        sync_script = os.path.join(repo, "dev", "sync_flat.py")
+        if os.path.isfile(sync_script):
+            rc3, out3 = _cmd([sys.executable, sync_script], cwd=repo, timeout=120)
+            if rc3 != 0:
+                raise RuntimeError("同步 dev/ 到线上失败：" + out3)
+            _log("verify", "已同步 dev/ 运行文件到线上平铺目录：" + _clean(out3)[:160])
         # --- restart + health ---
         _set_state(phase="restart")
         _restart(cfg)

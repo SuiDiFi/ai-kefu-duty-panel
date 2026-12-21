@@ -126,6 +126,18 @@ try:
     ok, msg, sha = U._resolve_pr(REPO, direct[:12], "origin", "master")
     assert ok is False and "不是 PR 合并提交" in msg, msg
 
+    # 3.4) squash 合并提交（标题带 (#编号)）必须被接受（仓库用 squash and merge）
+    g(["checkout", "-q", "master"])
+    with open(os.path.join(REPO, "app.py"), "w") as f:
+        f.write("V1 = 4\n")
+    g(["add", "app.py"])
+    g(["commit", "-qm", "feat: something (#999)"])
+    sq = g(["rev-parse", "HEAD"])
+    g(["push", "-q", "-f", "origin", "master"])   # 测试用：强制让 origin/master 指向该 squash 提交
+    ok2, _, sha2 = U._resolve_pr(REPO, sq[:12], "origin", "master")
+    assert ok2 and sha2 == sq[:12], "squash (#999) 应被接受：" + str((ok2, sha2))
+    print("squash commit accepted:", sha2)
+
     # 3.5) 版本与升级说明：读真实 RELEASE_NOTES.md 顶部一段
     ver, notes = U._release()
     assert ver.startswith("v5."), "版本号没读到：" + ver
