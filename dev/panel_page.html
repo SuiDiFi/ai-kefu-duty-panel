@@ -1715,6 +1715,55 @@ body.bigscreen .content{overflow:hidden!important}
 .upd-log .tx{color:var(--tx2);word-break:break-all;white-space:pre-wrap}
 .upd-log .err .tx,.upd-log .bad .tx{color:var(--dntx)}
 .upd-log .warn .tx{color:var(--wntx)}
+/* ===== 深色仪器化层（2026-12-22 · scaffold-master 准则） =====
+   只服务深色，浅色零回归。表达「读数 / 区间 / 当前位置」，不做装饰。
+   ① 导航轨＝接近实色的轨 + 环境光，层级靠微亮递进；
+   ② 分组标题＝刻度标签（字距 + 细线），只读、不抢正文；
+   ③ 选中态＝左侧 2px 亮蓝刻度条，表达「当前位置」；
+   ④ KPI＝等宽读数 + 顶部刻度线，数字是第一视觉语言。
+   交互：hover 时指针沿轨微移 2px；选中条随切换淡入。 */
+[data-th="dark"] .side{
+  background:linear-gradient(180deg,#0d1422 0%,var(--surface) 42%,var(--surface) 100%);
+  position:sticky;                       /* 轨常驻，不随内容滚 */
+}
+[data-th="dark"] .side:before{
+  content:"";position:absolute;left:0;top:0;bottom:0;width:1px;pointer-events:none;
+  background:linear-gradient(180deg,transparent 0%,var(--acbd) 18%,transparent 42%,
+                             var(--acbd) 72%,transparent 100%);opacity:.55}
+[data-th="dark"] .dom>.dbtn{position:relative}
+[data-th="dark"] .dom.on>.dbtn:before{
+  content:"";position:absolute;left:calc(var(--s2) * -1);top:9px;bottom:9px;width:2px;
+  border-radius:var(--r-pill);background:var(--ac);box-shadow:0 0 8px var(--acbd)}
+[data-th="dark"] .dpages .sgrp{
+  display:flex;align-items:center;gap:var(--s2);font-family:var(--font-mono);
+  letter-spacing:.12em;font-size:var(--fs-xs);color:var(--tx3);
+  padding:var(--s3) var(--s2) var(--s1)}
+[data-th="dark"] .dpages .sgrp:after{
+  content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--bdh),transparent)}
+[data-th="dark"] .nav{position:relative;transition:background .16s ease,color .16s ease,transform .16s ease}
+[data-th="dark"] .nav:hover{transform:translateX(2px)}
+[data-th="dark"] .nav.on:before{
+  content:"";position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:var(--r-pill);
+  background:var(--ac);box-shadow:0 0 7px var(--acbd);animation:navTick .18s ease-out}
+@keyframes navTick{from{opacity:0;transform:scaleY(.4)}to{opacity:1;transform:scaleY(1)}}
+[data-th="dark"] .nav .c{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+[data-th="dark"] .kpi{overflow:visible}
+[data-th="dark"] .kpi:before{
+  content:"";position:absolute;left:0;right:0;top:0;height:1px;
+  background:linear-gradient(90deg,var(--ac) 0%,var(--acbd) 18%,transparent 55%)}
+[data-th="dark"] .kpi.ok:before{background:linear-gradient(90deg,var(--ok) 0%,var(--okbd) 18%,transparent 55%)}
+[data-th="dark"] .kpi.wn:before{background:linear-gradient(90deg,var(--wn) 0%,var(--wnbd) 18%,transparent 55%)}
+[data-th="dark"] .kpi.dn:before{background:linear-gradient(90deg,var(--dn) 0%,var(--dnbd) 18%,transparent 55%)}
+[data-th="dark"] .kpi b{font-family:var(--font-mono);font-variant-numeric:tabular-nums;letter-spacing:-1px}
+[data-th="dark"] .card.sc>.hd{
+  border-top:2px solid var(--acbd);border-top-left-radius:var(--r-sm);border-top-right-radius:var(--r-sm);
+  padding-top:var(--s2)}
+[data-th="dark"] .card.sc>.hd h2{letter-spacing:.02em}
+[data-th="dark"] .kpis.slim .kpi:before{opacity:.85}
+@media (prefers-reduced-motion:reduce){
+  [data-th="dark"] .nav.on:before{animation:none}
+  [data-th="dark"] .nav{transition:none}
+}
 </style></head><body>
 <div class="app">
   <aside class="side">
