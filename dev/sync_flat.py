@@ -10,7 +10,7 @@
   kefu_panel_v5.py        → kefu_panel.py
   _deploy/kefu_watch.py   → kefu_watch.py
   _deploy/kefu_clawbot_daemon.py → kefu_clawbot_daemon.py
-  _deploy/ai/*.py/*.json  → ai/*
+  _deploy/ai/* 不同步（AI 模块由独立部署管理，仓库副本可能滞后）
   其余 *.py / *.html / *.md / static/*.css / mobile/index.html → 同名平铺
 """
 import os
@@ -32,7 +32,7 @@ def _should_sync(rel):
     """dev/ 下哪些文件要同步到平铺目录。"""
     rel = rel.replace("\\", "/")
     if rel.startswith("_deploy/ai/"):
-        return True                      # AI 模块（白名单子目录）
+        return False                     # AI 模块由独立部署管理，仓库副本可能滞后，绝不覆盖
     if rel.startswith("static/"):
         return rel.endswith(".css")
     if rel.startswith("mobile/"):

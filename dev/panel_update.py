@@ -255,6 +255,17 @@ def status(user=None, admin_user=""):
     head, dirty = "", False
     version, release_notes = _release()
     repo = cfg.get("repo_dir") or BASE
+    # 远端最新版本（供前端「一键更新」展示目标，不要求用户填 PR 号）
+    latest_sha, latest_msg = "", ""
+    rc, out = _git(repo, "rev-parse", "--short",
+                   (cfg.get("remote") or "origin") + "/" + (cfg.get("branch") or "main"),
+                   timeout=15)
+    if rc == 0:
+        latest_sha = out.strip().splitlines()[-1] if out.strip() else ""
+    if latest_sha:
+        rc, out = _git(repo, "log", "-1", "--format=%s", latest_sha, timeout=15)
+        if rc == 0:
+            latest_msg = out.strip().splitlines()[0] if out.strip() else ""
     rc, out = _git(repo, "rev-parse", "--short", "HEAD", timeout=15)
     if rc == 0:
         head = out.strip().splitlines()[-1] if out.strip() else ""
@@ -267,6 +278,7 @@ def status(user=None, admin_user=""):
         "branch": cfg.get("branch") or "master",
         "head": head, "dirty": dirty,
         "version": version, "release_notes": release_notes,
+        "latest_sha": latest_sha, "latest_msg": latest_msg,
         "phase": st.get("phase") or "idle",
         "running": bool(st.get("running")),
         "action": st.get("action") or "", "pr": st.get("pr") or "",
@@ -322,8 +334,17 @@ def start(pr, operator, confirm, admin_user=""):
                    cfg.get("branch") or "master", timeout=120)
     if rc != 0:
         return False, "拉取远端失败：" + out
+    # 不填 PR 号 = 更新到远端 main 最新合并提交（一键更新）
+    if not str(pr or "").strip():
+        rc, out = _git(repo, "rev-parse", "--short",
+                       (cfg.get("remote") or "origin") + "/" + (cfg.get("branch") or "main"),
+                       timeout=15)
+        if rc != 0:
+            return False, "读取远端最新版本失败：" + out
+        pr = out.strip().splitlines()[-1]
+        _log("precheck", "一键更新：目标为远端最新 " + pr)
     ok, msg, sha = _resolve_pr(repo, pr, cfg.get("remote") or "origin",
-                               cfg.get("branch") or "master")
+                               cfg.get("branch") or "main")
     if not ok:
         return False, msg
     rc, cur = _git(repo, "rev-parse", "HEAD", timeout=15)
