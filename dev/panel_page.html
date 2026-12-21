@@ -7465,12 +7465,12 @@ function renderUpdate(){
     '<div id="upd_info"><div class="svc"><span>状态</span><span>读取中…</span></div></div>',
     '<button class="btn" onclick="loadUpdate(true)">刷新状态</button>')+
   '</div><div>'+
-   sc('触发更新','PR 合并 → 点按钮部署；会校验合并提交与操作口令',
-    '<div class="fld"><label class="lbl">已合并的 PR 编号 / 合并提交 SHA</label>'+
-     '<input id="upd_pr" placeholder="#123 或 7~40 位 SHA" autocomplete="off"></div>'+
+   sc('触发更新','一键更新到 main 最新版本',
+    '<div id="upd_target"><div class="svc"><span>目标版本</span><span>读取中…</span></div></div>'+
     '<div class="note"><span class="lab">四道闸门</span>登录账号 · 白名单 · 操作口令 · 手输「更新」。'+
-     '执行中会打备份点、语法自检、重启服务并做健康检查，失败自动回滚并告警。</div>',
-    '<button class="btn pri" onclick="updStart()">更新</button>'+
+     '执行中会打备份点、拉取、语法自检、重启服务并做健康检查，失败自动回滚并告警。'+
+     '所有改动必须先提 PR 合并到 main，这里不会让你填 PR 号。</div>',
+    '<button class="btn pri" onclick="updStart()">更新到最新版本</button>'+
     '<button class="btn" onclick="updRollback()">回滚到上一备份</button>')+
   '</div></div>'+
   card('升级说明','当前版本改动了什么 · 更新前先看清',
@@ -7491,6 +7491,12 @@ function updPaint(){
   '<div class="svc"><span>代码状态</span><span>'+(st.dirty?pill('有未提交改动','wn'):pill('干净','ok'))+'</span></div>'+
   '<div class="svc"><span>备份点</span><span>'+S(st.backup_tag||'—')+'</span></div>'+
   '<div class="svc"><span>最近一次</span><span>'+S((st.ended_at||'—')+' '+(st.last_detail||''))+'</span></div>';
+ var tgt=document.getElementById('upd_target');
+ if(tgt)tgt.innerHTML=
+  '<div class="svc"><span>目标版本</span><span>'+S(st.latest_sha||'—')+'</span></div>'+
+  '<div class="svc"><span>最新提交</span><span>'+S(st.latest_msg||'—')+'</span></div>'+
+  '<div class="svc"><span>当前版本</span><span>'+S(st.version||st.head||'—')+'</span></div>'+
+  ((st.latest_sha&&st.latest_sha===st.head)?pill('已是最新','ok'):pill('有更新可部署','wn'));
  var rel=document.getElementById('upd_release');
  if(rel){
   var notes=(st.release_notes||[]);
@@ -7522,19 +7528,18 @@ async function loadUpdate(reset){
  }catch(e){updStopTimer();}}
 function updOnEvent(){if(__tab==='update')loadUpdate(true);}
 async function updStart(){
- var el=document.getElementById('upd_pr'),pr=el?String(el.value||'').trim():'';
- if(!pr){toast('请填写已合并的 PR 编号或提交 SHA','err');return;}
- var a=await ask('将按 PR '+pr+' 更新值守台：\n\n'+
-  '① 校验该提交是 PR 合并提交且已在远端分支\n'+
+ var st=__updSt||{},target=st.latest_sha||'远端最新';
+ var a=await ask('将更新值守台到 '+target+'：\n\n'+
+  '① 校验目标是 main 上的 PR 合并提交\n'+
   '② 打备份点 → 拉取 → 语法自检 → 重启服务 → 健康检查\n'+
   '③ 任一步失败自动回滚到备份点并告警\n\n'+
-  '确认该 PR 已合并、且当前没有未提交改动？',
-  {danger:1,title:'确认执行系统更新？',ok:'我已确认 PR 已合并，继续'});
+  '确认当前没有未提交改动？',
+  {danger:1,title:'确认执行系统更新？',ok:'我已确认，继续'});
  if(!a)return;
  var t=await askText('',{title:'最后一道闸门',sub:'请输入「更新」两个字确认部署。输错或留空都会取消。',ph:'更新',ok:'执行更新'});
  if(t==null||String(t).trim()!=='更新'){toast('已取消（未输入「更新」）');return;}
  var op=await opGate('系统更新');if(!op)return;
- var r=await api('/api/update/start',{pr:pr,confirm:'更新',ops_pass:op});
+ var r=await api('/api/update/start',{pr:'',confirm:'更新',ops_pass:op});
  toast((r&&r.detail)||'',(r&&r.ok)?'ok':'err');
  loadUpdate(true);}
 async function updRollback(){
