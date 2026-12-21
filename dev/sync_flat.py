@@ -17,7 +17,8 @@ import os
 import sys
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(BASE, "dev")
+# 本脚本位于仓库 dev/ 下：SRC 就是脚本所在目录；若被放到仓库根则兼容 dev/ 子目录。
+SRC = BASE if os.path.basename(BASE) == "dev" else os.path.join(BASE, "dev")
 DST = os.environ.get("KEFU_OPS_DIR", "/root/kefu_ops")
 
 # 明确不覆盖的运行态 / 非运行文件（这些只存在于线上，不进同步）
