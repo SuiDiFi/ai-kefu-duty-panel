@@ -1557,6 +1557,15 @@ class H(BaseHTTPRequestHandler):
                 d = 7
             return self._send(200, {"rows": pv_stats(max(1, min(d, 30))),
                                     "days": max(1, min(d, 30))})
+        if p == "/api/hq/queue":
+            try:
+                import panel_hq as phq
+                return self._send(200, phq.list_queue(
+                    status=(q.get("status") or [""])[0],
+                    assignee=(q.get("assignee") or [""])[0],
+                    limit=(q.get("limit") or [200])[0]))
+            except Exception as e:
+                return self._send(200, {"ok": False, "items": [], "error": str(e)[:160]})
         if p == "/api/hq_history":
             try:
                 has_paging = any(k in q for k in ("from", "to", "status", "limit", "cursor"))
@@ -2157,6 +2166,89 @@ class H(BaseHTTPRequestHandler):
                     hist_save(keep)
             return self._send(200, {"ok": gone > 0, "done": gone,
                                     "detail": ("已删除 %d 条历史留档" % gone) if gone else "没有匹配的历史留档"})
+        if p == "/api/hq/claim":
+            try:
+                _ok, _msg = ops_gate(b)
+                if not _ok:
+                    return self._send(200, {"ok": False, "detail": _msg})
+                import panel_hq as phq
+                actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
+                return self._send(200, phq.claim(str(b.get("uid") or ""), actor=actor,
+                                                 lock_ver=b.get("lock_ver"),
+                                                 admin_reassign=bool(b.get("admin_reassign"))))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/hq/release":
+            try:
+                _ok, _msg = ops_gate(b)
+                if not _ok:
+                    return self._send(200, {"ok": False, "detail": _msg})
+                import panel_hq as phq
+                actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
+                return self._send(200, phq.release(str(b.get("uid") or ""), actor=actor,
+                                                   reason=str(b.get("reason") or ""), lock_ver=b.get("lock_ver"),
+                                                   admin_release=bool(b.get("admin_release"))))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/hq/resolve":
+            try:
+                _ok, _msg = ops_gate(b)
+                if not _ok:
+                    return self._send(200, {"ok": False, "detail": _msg})
+                import panel_hq as phq
+                uid = str(b.get("uid") or "")
+                actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
+                note = str(b.get("note") or b.get("close_reason") or "")
+                outcome = str(b.get("outcome") or "resolved")
+                lock_ver = b.get("lock_ver")
+                def _archive(item):
+                    # preserve original queue fields; add close metadata (compat with hq_close history)
+                    hist_archive(item, actor or "panel")
+                def _cleanup(uid0):
+                    # parity with /api/hq_close: clear AI_SILENCE and AI_AUTO for resolved uid
+                    s = kw.load_json(AI_SILENCE, {})
+                    if isinstance(s, dict) and uid0 in s:
+                        s.pop(uid0, None)
+                        kw.save_json(AI_SILENCE, s)
+                    ad = kw.load_json(AI_AUTO, {})
+                    if isinstance(ad, dict) and uid0 in ad:
+                        ad.pop(uid0, None)
+                        kw.save_json(AI_AUTO, ad)
+                res = phq.resolve(uid, actor=actor, note=note, outcome=outcome, lock_ver=lock_ver,
+                                  archive_fn=_archive, cleanup_fn=_cleanup,
+                                  admin_force=bool(b.get("admin_force")))
+                if res.get("ok"):
+                    cache_clear("stats", "pending_actions", "open_cplts")
+                return self._send(200, res)
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p in ("/api/hq/owner_summary", "/api/hq_owner_summary"):
+            try:
+                _ok, _msg = ops_gate(b)
+                if not _ok:
+                    return self._send(200, {"ok": False, "detail": _msg})
+                import panel_hq as phq
+                actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
+                return self._send(200, phq.owner_summary(str(b.get("uid") or ""), actor=actor,
+                                                         summary=str(b.get("summary") or ""),
+                                                         needs_owner_decision=bool(b.get("needs_owner_decision", True)),
+                                                         lock_ver=b.get("lock_ver"),
+                                                         admin_override=bool(b.get("admin_override"))))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/hq/escalate":
+            try:
+                _ok, _msg = ops_gate(b)
+                if not _ok:
+                    return self._send(200, {"ok": False, "detail": _msg})
+                import panel_hq as phq
+                actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
+                return self._send(200, phq.mark_escalated(str(b.get("uid") or ""), actor=actor,
+                                                         level=b.get("level") or 0, reason=str(b.get("reason") or ""),
+                                                         lock_ver=b.get("lock_ver"),
+                                                         admin_override=bool(b.get("admin_override"))))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/hq_close":
             # 支持单条（uid）与批量（uids 数组）两种入参，批量用于待办页勾选多条一次销账
             uid = str(b.get("uid") or "")

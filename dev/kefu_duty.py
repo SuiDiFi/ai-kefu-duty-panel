@@ -192,6 +192,11 @@ def main():
                 d = kw.load_json(HUMAN_Q, {}) or {}
                 if uid in d:
                     d.pop(uid, None)
+                    try:
+                        import hq_mask as _hq_mask
+                        d = _hq_mask.sanitize_queue(d)
+                    except Exception:
+                        pass
                     kw.save_json(HUMAN_Q, d)
             except Exception:
                 pass
