@@ -39,6 +39,10 @@ import kefu_watch as kw                      # noqa: E402  复用 WS 发送 / �
 from ai import engine                        # noqa: E402
 from ai import aftersale, datatools          # noqa: E402  售后分析卡 / 工具分发（自动换货）
 from ai.deepseek import DeepSeek             # noqa: E402
+try:
+    import hq_mask as _hq_mask
+except Exception:
+    _hq_mask = None
 
 AI_DIR = os.path.join(kw.BASE, "ai")
 AI_CFG = os.path.join(AI_DIR, "config.json")
@@ -56,6 +60,16 @@ AI_AUTO = os.path.join(kw.ST_DIR, "ai_auto.json")
 # 人工接管队列（持久化）：转人工 / 待确认工单后一直挂着，直到真人回复或人工关闭，
 # 不随静默窗、不随督办扫描窗过期消失 —— 修掉"客户被空转安抚耗着"的老问题
 HUMAN_Q = os.path.join(kw.ST_DIR, "human_queue.json")
+
+
+def _hq_save(d):
+    """Persist human queue with sensitive fields masked, preserving media/card structure."""
+    try:
+        if _hq_mask is not None:
+            d = _hq_mask.sanitize_queue(d)
+    except Exception:
+        pass
+    kw.save_json(HUMAN_Q, d)
 
 os.makedirs(AUDIT_DIR, exist_ok=True)
 # aftersale 的自助解决状态文件与各 state/*.json 同目录（默认写死 /root/kefu_ops/state，
@@ -582,7 +596,7 @@ def hq_put(uid, kind, reason, user_text, msg_id=0, media="", vision="", card=Non
         if isinstance(card, dict):
             e["card"] = card
     d[str(uid)] = e
-    kw.save_json(HUMAN_Q, d)
+    _hq_save(d)
     return e
 
 
@@ -597,7 +611,7 @@ def hq_touch(uid, user_text, msg_id=0, card=None):
     if isinstance(card, dict):
         e["card"] = card
     d[str(uid)] = e
-    kw.save_json(HUMAN_Q, d)
+    _hq_save(d)
     return e
 
 
@@ -606,7 +620,7 @@ def hq_close(uid, by="human"):
     e = None
     if str(uid) in d:
         e = d.pop(str(uid), None)
-        kw.save_json(HUMAN_Q, d)
+        _hq_save(d)
     # 无论是否来自持久化队列都留档：销账后待办页不再显示它，但历史待办可查
     hist_archive(e or {"uid": str(uid), "kind": "", "reason": "", "last_msg": "",
                        "media": "", "at": kw.now_str(), "ts": time.time()}, by)
@@ -640,7 +654,7 @@ def hq_escalate(cfg, uid, e):
     if str(uid) in d:
         d[str(uid)]["tier"] = tier
         d[str(uid)]["last_push_ts"] = time.time()
-        kw.save_json(HUMAN_Q, d)
+        _hq_save(d)
     log("  -> escalate uid=%s tier=%d waited=%.0fmin" % (uid, tier, waited))
     return tier
 
@@ -817,7 +831,7 @@ def af_refresh(acfg, uid, sess, user_text, entry, now=None):
         d = hq_all()
         if str(uid) in d:
             d[str(uid)]["card_ts"] = now
-            kw.save_json(HUMAN_Q, d)
+            _hq_save(d)
             entry = d[str(uid)]
         log("  -> aftersale card refreshed uid=%s route=%s" % (uid, card.get("route")))
         return entry
@@ -1009,7 +1023,7 @@ def process_one(cfg, acfg, llm, uid, trigger, history, kefu_ids, stats):
                 if str(uid) in d:
                     d[str(uid)]["last_reply_ts"] = time.time()
                     d[str(uid)]["replies"] = int(d[str(uid)].get("replies", 0)) + 1
-                    kw.save_json(HUMAN_Q, d)
+                    _hq_save(d)
                 log("  -> escalate-reply uid=%s (第%d次)" % (
                     uid, int((hq_all().get(str(uid)) or {}).get("replies", 0))))
                 audit(rec)

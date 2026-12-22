@@ -13,6 +13,7 @@ import time
 import datetime as _dt
 
 from panel_common import HUMAN_Q, ST, kw, _WLOCK, AI_SILENCE, AI_AUTO, HQ_HIST
+from hq_mask import mask_text as _mask_text, sanitize_item as _sanitize_item
 
 HQ_AUDIT = os.path.join(ST, "hq_audit.jsonl")
 ADMIN_ACTORS = {"panel", "admin", "owner", "店主", "管理员"}
@@ -31,49 +32,7 @@ def _save_q(d):
     kw.save_json(HUMAN_Q, d)
 
 
-_SENSITIVE_RE = re.compile(r"(\d{4,})")
-_PHONE_RE = re.compile(r"(?<!\d)(1\d{10})(?!\d)")
-_ORDER_RE = re.compile(r"(?<![A-Za-z0-9])(S[A-Z0-9]{6,}|[A-Z]{1,4}\d{8,}|20\d{10,})(?![A-Za-z0-9])")
-_CODE_RE = re.compile(r"[A-Za-z0-9_-]{10,}")
-_DASH_CODE_RE = re.compile(r"\b[A-Za-z0-9]{3,}(?:[-_][A-Za-z0-9]{2,})+\b")
-_SENSITIVE_FIELDS = ("owner_summary", "reason", "last_msg", "first_msg", "card",
-                     "vision", "ordersn", "note", "close_reason", "media")
 
-
-def _mask_text(v, keep=0):
-    s = str(v or "")
-    if not s:
-        return ""
-    # de-identify aggressively: phone/order/card codes, long digit runs and long tokens.
-    s = _PHONE_RE.sub("[phone]", s)
-    s = _ORDER_RE.sub("[order]", s)
-    s = _SENSITIVE_RE.sub(lambda m: "[n" + str(len(m.group(1))) + "]", s)
-    s = _DASH_CODE_RE.sub("[token]", s)
-    s = _CODE_RE.sub("[token]", s)
-    s = s.strip()
-    if len(s) > 48:
-        s = s[:48] + "...<redacted>"
-    return s if s else "[redacted]"
-
-
-def _sanitize_value(v, depth=0):
-    if depth > 4:
-        return "[redacted]"
-    if isinstance(v, str):
-        return _mask_text(v)
-    if isinstance(v, dict):
-        return {str(k): _sanitize_value(val, depth + 1) for k, val in v.items()}
-    if isinstance(v, (list, tuple)):
-        return [_sanitize_value(x, depth + 1) for x in v]
-    return v
-
-
-def _sanitize_item(item):
-    it = dict(item or {})
-    for k in _SENSITIVE_FIELDS:
-        if it.get(k):
-            it[k] = _sanitize_value(it.get(k))
-    return it
 
 
 def _audit_path():

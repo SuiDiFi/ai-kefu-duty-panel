@@ -37,7 +37,16 @@ def run():
         phq = importlib.import_module("panel_hq")
 
         # seed legacy record (missing new fields) + silence/auto markers
-        mod.kw.save_json(mod.HUMAN_Q, {"1001": {"uid":"1001","kind":"refund","reason":"want refund","last_msg":"phone 13800138000 card ABCD-EFGH","at":"2026-12-22 09:00:00","ts":1}})
+        media_path = "/uploads/kefu/user/123456/20261222/a1b2c3d4e5f6.png"
+        mod.kw.save_json(mod.HUMAN_Q, {"1001": {
+            "uid": "1001", "kind": "refund", "reason": "want refund",
+            "last_msg": "phone 13800138000 card ABCD-EFGH",
+            "at": "2026-12-22 09:00:00", "ts": 1,
+            "media": media_path,
+            "card": {"ok": True, "route": "self_service",
+                     "problem": {"type": "download", "self_service": True},
+                     "order": {"ordersn": "SO123456789012345", "phone": "138-0013-8000"},
+                     "suggestion": "请重新下载"}}})
         mod.kw.save_json(mod.AI_SILENCE, {"1001": {"until": 9999999999}})
         mod.kw.save_json(mod.AI_AUTO, {"1001": {"on": True}})
 
@@ -54,6 +63,17 @@ def run():
         # list response must be de-identified (phone + hyphenated card code)
         dumped_list = json.dumps(r, ensure_ascii=False)
         assert "13800138000" not in dumped_list and "ABCD-EFGH" not in dumped_list
+        assert "138-0013-8000" not in dumped_list and "SO123456789012345" not in dumped_list
+        # hyphenated phone is fully masked (not partially)
+        import hq_mask
+        assert hq_mask.mask_text("138-0013-8000") == "[phone]"
+        # structural fields preserved: media path and card route/type enums
+        assert item["media"] == media_path
+        assert item["card"]["route"] == "self_service"
+        assert item["card"]["problem"]["self_service"] is True
+        assert item["card"]["problem"]["type"] == "download"
+        assert item["card"]["suggestion"] == "请重新下载"
+        assert item["card"]["ok"] is True
 
         # missing lock_ver must NOT allow claim (review finding)
         missing = phq.claim("1001", actor="op2")
@@ -72,6 +92,10 @@ def run():
         stored_after_claim = mod.kw.load_json(mod.HUMAN_Q, {})["1001"]
         dumped_stored = json.dumps(stored_after_claim, ensure_ascii=False)
         assert "13800138000" not in dumped_stored and "ABCD-EFGH" not in dumped_stored
+        assert "138-0013-8000" not in dumped_stored and "SO123456789012345" not in dumped_stored
+        assert stored_after_claim["media"] == media_path
+        assert stored_after_claim["card"]["route"] == "self_service"
+        assert stored_after_claim["card"]["problem"]["self_service"] is True
 
         # fresh lock_ver but different actor cannot hijack/release/resolve claimed item
         hijack = phq.claim("1001", actor="op2", lock_ver=ver)
@@ -158,6 +182,11 @@ def run():
         assert a["closed_by"] == owner
         assert "13800138000" not in json.dumps(a, ensure_ascii=False)
         assert "SO123456789012345" not in json.dumps(a, ensure_ascii=False)
+        assert "138-0013-8000" not in json.dumps(a, ensure_ascii=False)
+        assert a["media"] == media_path
+        assert a["card"]["route"] == "self_service"
+        assert a["card"]["problem"]["self_service"] is True
+        assert a["card"]["problem"]["type"] == "download"
         assert cleaned == ["1001"]
         assert mod.kw.load_json(mod.AI_SILENCE, {}) == {}
         assert mod.kw.load_json(mod.AI_AUTO, {}) == {}
