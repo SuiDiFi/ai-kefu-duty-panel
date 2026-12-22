@@ -1527,6 +1527,15 @@ class H(BaseHTTPRequestHandler):
                 d = 7
             return self._send(200, {"rows": pv_stats(max(1, min(d, 30))),
                                     "days": max(1, min(d, 30))})
+        if p == "/api/hq/queue":
+            try:
+                import panel_hq as phq
+                return self._send(200, phq.list_queue(
+                    status=(q.get("status") or [""])[0],
+                    assignee=(q.get("assignee") or [""])[0],
+                    limit=(q.get("limit") or [200])[0]))
+            except Exception as e:
+                return self._send(200, {"ok": False, "items": [], "error": str(e)[:160]})
         if p == "/api/hq_history":
             try:
                 return self._send(200, {"items": hist_load()})
@@ -2105,6 +2114,64 @@ class H(BaseHTTPRequestHandler):
                     hist_save(keep)
             return self._send(200, {"ok": gone > 0, "done": gone,
                                     "detail": ("已删除 %d 条历史留档" % gone) if gone else "没有匹配的历史留档"})
+        if p == "/api/hq/claim":
+            try:
+                import panel_hq as phq
+                return self._send(200, phq.claim(str(b.get("uid") or ""), assignee=str(b.get("assignee") or ""),
+                                                 actor=str(b.get("actor") or b.get("assignee") or ""), lock_ver=b.get("lock_ver")))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/hq/release":
+            try:
+                import panel_hq as phq
+                return self._send(200, phq.release(str(b.get("uid") or ""), actor=str(b.get("actor") or ""),
+                                                   reason=str(b.get("reason") or ""), lock_ver=b.get("lock_ver")))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/hq/resolve":
+            try:
+                import panel_hq as phq
+                uid = str(b.get("uid") or "")
+                note = str(b.get("note") or b.get("reason") or "")
+                actor = str(b.get("actor") or "")
+                outcome = str(b.get("outcome") or "resolved")
+                lock_ver = b.get("lock_ver")
+                res = phq.resolve(uid, actor=actor, note=note, outcome=outcome, lock_ver=lock_ver)
+                # keep history behavior compatible with old close flow
+                if res.get("ok"):
+                    try:
+                        with _WLOCK:
+                            d = kw.load_json(HUMAN_Q, {}) or {}
+                            # already removed by resolve; but be safe if legacy
+                            e = d.pop(uid, None)
+                            if e is not None:
+                                kw.save_json(HUMAN_Q, d)
+                            hist_archive(e or {"uid": uid, "kind": "queue", "reason": note,
+                                               "last_msg": "", "media": "", "at": kw.now_str(),
+                                               "ts": time.time(), "status": outcome}, "panel")
+                        cache_clear("stats", "pending_actions", "open_cplts")
+                    except Exception:
+                        pass
+                return self._send(200, res)
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/hq/owner_summary":
+            try:
+                import panel_hq as phq
+                return self._send(200, phq.owner_summary(str(b.get("uid") or ""), actor=str(b.get("actor") or ""),
+                                                         summary=str(b.get("summary") or ""),
+                                                         needs_owner_decision=bool(b.get("needs_owner_decision", True)),
+                                                         lock_ver=b.get("lock_ver")))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/hq/escalate":
+            try:
+                import panel_hq as phq
+                return self._send(200, phq.mark_escalated(str(b.get("uid") or ""), actor=str(b.get("actor") or ""),
+                                                          level=b.get("level", 0), reason=str(b.get("reason") or ""),
+                                                          lock_ver=b.get("lock_ver")))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/hq_close":
             # 支持单条（uid）与批量（uids 数组）两种入参，批量用于待办页勾选多条一次销账
             uid = str(b.get("uid") or "")
