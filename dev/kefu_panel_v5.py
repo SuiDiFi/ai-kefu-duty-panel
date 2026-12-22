@@ -2121,9 +2121,9 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "detail": _msg})
                 import panel_hq as phq
                 actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
-                assignee = str(b.get("assignee") or actor).strip()
-                return self._send(200, phq.claim(str(b.get("uid") or ""), assignee=assignee,
-                                                 actor=actor, lock_ver=b.get("lock_ver")))
+                return self._send(200, phq.claim(str(b.get("uid") or ""), actor=actor,
+                                                 lock_ver=b.get("lock_ver"),
+                                                 admin_reassign=bool(b.get("admin_reassign"))))
             except Exception as e:
                 return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/hq/release":
@@ -2134,7 +2134,8 @@ class H(BaseHTTPRequestHandler):
                 import panel_hq as phq
                 actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
                 return self._send(200, phq.release(str(b.get("uid") or ""), actor=actor,
-                                                   reason=str(b.get("reason") or ""), lock_ver=b.get("lock_ver")))
+                                                   reason=str(b.get("reason") or ""), lock_ver=b.get("lock_ver"),
+                                                   admin_release=bool(b.get("admin_release"))))
             except Exception as e:
                 return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/hq/resolve":
@@ -2162,13 +2163,14 @@ class H(BaseHTTPRequestHandler):
                         ad.pop(uid0, None)
                         kw.save_json(AI_AUTO, ad)
                 res = phq.resolve(uid, actor=actor, note=note, outcome=outcome, lock_ver=lock_ver,
-                                  archive_fn=_archive, cleanup_fn=_cleanup)
+                                  archive_fn=_archive, cleanup_fn=_cleanup,
+                                  admin_force=bool(b.get("admin_force")))
                 if res.get("ok"):
                     cache_clear("stats", "pending_actions", "open_cplts")
                 return self._send(200, res)
             except Exception as e:
                 return self._send(200, {"ok": False, "error": str(e)[:160]})
-        if p == "/api/hq_owner_summary":
+        if p in ("/api/hq/owner_summary", "/api/hq_owner_summary"):
             try:
                 _ok, _msg = ops_gate(b)
                 if not _ok:

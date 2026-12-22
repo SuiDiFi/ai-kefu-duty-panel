@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import datetime as _dt
 
 from panel_common import HUMAN_Q, ST, kw, _WLOCK
 
 HQ_AUDIT = os.path.join(ST, "hq_audit.jsonl")
+ADMIN_ACTORS = {"panel", "admin", "owner", "店主", "管理员"}
 
 
 def _now():
@@ -29,22 +31,49 @@ def _save_q(d):
     kw.save_json(HUMAN_Q, d)
 
 
-def _mask_text(v, keep=24):
+_SENSITIVE_RE = re.compile(r"(\d{4,})")
+_PHONE_RE = re.compile(r"(?<!\d)(1\d{10})(?!\d)")
+_ORDER_RE = re.compile(r"(?<![A-Za-z0-9])(S[A-Z0-9]{6,}|[A-Z]{1,4}\d{8,}|20\d{10,})(?![A-Za-z0-9])")
+_CODE_RE = re.compile(r"[A-Za-z0-9_-]{10,}")
+
+
+def _mask_text(v, keep=0):
     s = str(v or "")
     if not s:
         return ""
-    # de-identify: never emit raw text that may contain phone/order numbers.
-    # Keep a tiny non-sensitive hint and length only.
-    head = s[:4]
-    return head + "***<redacted:" + str(len(s)) + ">"
+    # de-identify aggressively: phone/order/card codes, long digit runs and long tokens.
+    s = _PHONE_RE.sub("[phone]", s)
+    s = _ORDER_RE.sub("[order]", s)
+    s = _SENSITIVE_RE.sub(lambda m: "[n" + str(len(m.group(1))) + "]", s)
+    s = _CODE_RE.sub("[token]", s)
+    s = s.strip()
+    if len(s) > 48:
+        s = s[:48] + "...<redacted>"
+    return s if s else "[redacted]"
 
 
-def _audit(event):
-    os.makedirs(os.path.dirname(HQ_AUDIT), exist_ok=True)
-    with open(HQ_AUDIT, "a", encoding="utf-8") as f:
-        f.write(json.dumps(event, ensure_ascii=False) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+def _audit_path():
+    return HQ_AUDIT
+
+
+def _append_audit(event):
+    path = _audit_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    before_size = os.path.getsize(path) if os.path.exists(path) else 0
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception:
+        # best-effort truncate any partial line so a failed append leaves no ghost audit.
+        try:
+            if os.path.exists(path) and os.path.getsize(path) > before_size:
+                with open(path, "r+b") as f:
+                    f.truncate(before_size)
+        except Exception:
+            pass
+        raise
 
 
 def _norm(item, uid=""):
@@ -57,6 +86,11 @@ def _norm(item, uid=""):
     it.setdefault("needs_owner_decision", False)
     it.setdefault("owner_summary", "")
     it.setdefault("assignee", "")
+    # preserve legacy timestamps if present
+    if "created_at" not in it:
+        it["created_at"] = str(it.get("at") or "")
+    if "updated_at" not in it:
+        it["updated_at"] = str(it.get("at") or "")
     it.setdefault("claimed_at", "")
     it.setdefault("lock_ver", 0)
     it.setdefault("escalate_level", 0)
@@ -75,6 +109,22 @@ def _norm(item, uid=""):
     return it
 
 
+def _public_item(item):
+    """Return queue item safe for API listing (no raw sensitive owner summary)."""
+    it = _norm(item, uid=item.get("uid"))
+    if it.get("owner_summary"):
+        it["owner_summary"] = _mask_text(it.get("owner_summary"))
+    if it.get("close_reason"):
+        it["close_reason"] = _mask_text(it.get("close_reason"))
+    if it.get("note"):
+        it["note"] = _mask_text(it.get("note"))
+    if it.get("last_msg"):
+        it["last_msg"] = _mask_text(it.get("last_msg"))
+    if it.get("reason"):
+        it["reason"] = _mask_text(it.get("reason"))
+    return it
+
+
 def list_queue(status="", assignee="", limit=200):
     q = _load_q()
     items = []
@@ -84,7 +134,7 @@ def list_queue(status="", assignee="", limit=200):
             continue
         if assignee and str(it.get("assignee")) != str(assignee):
             continue
-        items.append(it)
+        items.append(_public_item(it))
     items.sort(key=lambda x: (str(x.get("claimed_at") or ""), float(x.get("ts") or 0), str(x.get("uid") or "")), reverse=True)
     try:
         lim = max(1, min(int(limit or 200), 1000))
@@ -103,15 +153,31 @@ def _require_uid(uid):
 def _check_lock(cur, lock_ver, *, required=True):
     if lock_ver is None or str(lock_ver) == "":
         if required:
-            return False, {"ok": False, "error": "lock_ver required", "conflict": True, "item": cur}
+            return False, {"ok": False, "error": "lock_ver required", "conflict": True, "item": _public_item(cur)}
         return True, None
     try:
         lv = int(lock_ver)
     except Exception:
-        return False, {"ok": False, "error": "bad lock_ver", "conflict": True, "item": cur}
+        return False, {"ok": False, "error": "bad lock_ver", "conflict": True, "item": _public_item(cur)}
     if int(cur.get("lock_ver") or 0) != lv:
-        return False, {"ok": False, "error": "lock conflict", "conflict": True, "item": cur}
+        return False, {"ok": False, "error": "lock conflict", "conflict": True, "item": _public_item(cur)}
     return True, None
+
+
+def _is_admin(actor):
+    a = str(actor or "").strip()
+    return a in ADMIN_ACTORS
+
+
+def _can_mutate_claimed(cur, actor, allow_admin=False):
+    owner = str(cur.get("assignee") or "").strip()
+    if not owner:
+        return True, None
+    if str(actor or "").strip() == owner:
+        return True, None
+    if allow_admin and _is_admin(actor):
+        return True, None
+    return False, {"ok": False, "error": "assignee mismatch", "conflict": True, "item": _public_item(cur)}
 
 
 def _snapshot(item):
@@ -122,7 +188,7 @@ def _snapshot(item):
         "needs_owner_decision": bool(item.get("needs_owner_decision")),
         "risk": item.get("risk"),
         "escalate_level": item.get("escalate_level"),
-        "close_reason": item.get("close_reason"),
+        "close_reason_masked": _mask_text(item.get("close_reason")),
     }
 
 
@@ -137,46 +203,55 @@ def _audit_event(action, actor, before_item, after_item, note=""):
         "needs_owner_decision": bool(after_item.get("needs_owner_decision")),
         "risk": after_item.get("risk"),
         "escalate_level": int(after_item.get("escalate_level") or 0),
-        "close_reason": str(after_item.get("close_reason") or "")[:120],
+        "close_reason_masked": _mask_text(after_item.get("close_reason")),
         "note_masked": _mask_text(note, 40),
         "owner_summary_masked": _mask_text(after_item.get("owner_summary"), 40),
     }
 
 
-def _mutate(uid, actor, action, lock_ver=None, patch=None, allow_missing=False, *, require_lock=True):
-    uid, err = _require_uid(uid)
-    if err:
-        return err
-    with _WLOCK:
-        q = _load_q()
-        raw = q.get(uid)
-        if raw is None and not allow_missing:
-            return {"ok": False, "error": "not found", "uid": uid}
-        cur = _norm(raw or {"uid": uid, "at": _now(), "ts": time.time()}, uid=uid)
-        ok, cerr = _check_lock(cur, lock_ver, required=require_lock)
-        if not ok:
-            return cerr
-        before = _norm(dict(cur), uid=uid)
-        if patch:
-            cur.update(patch)
-        cur["uid"] = uid
-        cur["updated_at"] = _now()
-        cur["last_actor"] = str(actor or "")
-        cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
-        if cur.get("status") in ("resolved", "cancelled"):
-            q.pop(uid, None)
-        else:
-            q[uid] = cur
-        event = _audit_event(action, actor, before, cur, note=(patch or {}).get("note") or (patch or {}).get("close_reason") or "")
-        _audit(event)
-        _save_q(q)
-        return {"ok": True, "item": cur}
+def _read_json_file(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
 
 
-def claim(uid, assignee="", actor="", lock_ver=None):
-    assignee = str(assignee or actor or "").strip()
-    if not assignee:
-        return {"ok": False, "error": "assignee required"}
+def _atomic_write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp." + str(os.getpid()) + "." + str(time.time_ns())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _restore_json_file(path, existed, content):
+    if existed:
+        _atomic_write_json(path, content)
+    elif os.path.exists(path):
+        os.remove(path)
+
+
+def _commit_queue(old_q, new_q, event):
+    """Persist queue then audit; roll queue back if audit write fails."""
+    _atomic_write_json(HUMAN_Q, new_q)
+    try:
+        _append_audit(event)
+    except Exception:
+        try:
+            _atomic_write_json(HUMAN_Q, old_q)
+        finally:
+            raise
+
+
+def claim(uid, assignee="", actor="", lock_ver=None, admin_reassign=False):
+    # assignee from request body is not trusted; always use trusted actor.
+    actor = str(actor or "").strip()
+    if not actor:
+        return {"ok": False, "error": "actor required"}
+    assignee = actor
     uid, err = _require_uid(uid)
     if err:
         return err
@@ -189,32 +264,62 @@ def claim(uid, assignee="", actor="", lock_ver=None):
         ok, cerr = _check_lock(cur, lock_ver, required=True)
         if not ok:
             return cerr
-        # idempotent: same assignee claiming same claimed item at same version
         if cur.get("status") == "claimed" and str(cur.get("assignee")) == assignee:
-            return {"ok": True, "item": cur, "idempotent": True}
+            return {"ok": True, "item": _public_item(cur), "idempotent": True}
+        if cur.get("status") == "claimed" and str(cur.get("assignee")) != assignee:
+            # fresh lock_ver cannot steal claimed item; admin must explicitly reassign.
+            if not (admin_reassign and _is_admin(actor)):
+                return {"ok": False, "error": "already claimed", "conflict": True, "item": _public_item(cur)}
         before = _norm(dict(cur), uid=uid)
         cur["status"] = "claimed"
         cur["assignee"] = assignee
         cur["claimed_at"] = _now()
         cur["updated_at"] = _now()
-        cur["last_actor"] = str(actor or assignee)
+        cur["last_actor"] = actor
         cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
-        q[uid] = cur
-        event = _audit_event("claim", actor or assignee, before, cur)
-        _audit(event)
-        _save_q(q)
-        return {"ok": True, "item": cur}
+        old_q = dict(q)
+        new_q = dict(q)
+        new_q[uid] = cur
+        event = _audit_event("claim", actor, before, cur)
+        _commit_queue(old_q, new_q, event)
+        return {"ok": True, "item": _public_item(cur)}
 
 
-def release(uid, actor="", reason="", lock_ver=None):
-    return _mutate(uid, actor, "release", lock_ver=lock_ver, require_lock=True,
-                   patch={"status": "unclaimed", "assignee": "", "claimed_at": "", "note": str(reason or "")[:200]})
-
-
-def resolve(uid, actor="", note="", outcome="resolved", lock_ver=None, archive_fn=None, cleanup_fn=None):
+def release(uid, actor="", reason="", lock_ver=None, admin_release=False):
     uid, err = _require_uid(uid)
     if err:
         return err
+    actor = str(actor or "").strip()
+    with _WLOCK:
+        q = _load_q()
+        raw = q.get(uid)
+        if raw is None:
+            return {"ok": False, "error": "not found", "uid": uid}
+        before = _norm(raw, uid=uid)
+        ok, cerr = _check_lock(before, lock_ver, required=True)
+        if not ok:
+            return cerr
+        allowed, aerr = _can_mutate_claimed(before, actor, allow_admin=admin_release)
+        if not allowed:
+            return aerr
+        cur = _norm(dict(before), uid=uid)
+        cur.update({"status": "unclaimed", "assignee": "", "claimed_at": "", "note": _mask_text(reason)})
+        cur["updated_at"] = _now()
+        cur["last_actor"] = actor
+        cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
+        event = _audit_event("release", actor, before, cur, note=reason)
+        old_q = dict(q)
+        new_q = dict(q)
+        new_q[uid] = cur
+        _commit_queue(old_q, new_q, event)
+        return {"ok": True, "item": _public_item(cur)}
+
+
+def resolve(uid, actor="", note="", outcome="resolved", lock_ver=None, archive_fn=None, cleanup_fn=None, admin_force=False):
+    uid, err = _require_uid(uid)
+    if err:
+        return err
+    actor = str(actor or "").strip()
     status = "cancelled" if str(outcome or "").lower() == "cancelled" else "resolved"
     with _WLOCK:
         q = _load_q()
@@ -225,10 +330,14 @@ def resolve(uid, actor="", note="", outcome="resolved", lock_ver=None, archive_f
         ok, cerr = _check_lock(before, lock_ver, required=True)
         if not ok:
             return cerr
+        allowed, aerr = _can_mutate_claimed(before, actor, allow_admin=admin_force)
+        if not allowed:
+            return aerr
         item = _norm(dict(before), uid=uid)
         item["status"] = status
-        item["note"] = str(note or "")[:200]
-        item["close_reason"] = str(note or "")[:200]
+        # store masked close_reason/note to avoid sensitive raw persistence
+        item["note"] = _mask_text(note)
+        item["close_reason"] = _mask_text(note)
         item["closed_at"] = _now()
         item["closed_by"] = str(actor or "")
         item["updated_at"] = _now()
@@ -236,41 +345,132 @@ def resolve(uid, actor="", note="", outcome="resolved", lock_ver=None, archive_f
         item["lock_ver"] = int(before.get("lock_ver") or 0) + 1
         # preserve original fields for archive; only add close metadata.
         archive_item = _norm(dict(before), uid=uid)
-        archive_item["note"] = str(note or "")[:200]
-        archive_item["close_reason"] = str(note or "")[:200]
+        archive_item["note"] = _mask_text(note)
+        archive_item["close_reason"] = _mask_text(note)
         archive_item["closed_at"] = item["closed_at"]
         archive_item["closed_by"] = item["closed_by"]
         archive_item["status"] = status
         archive_item["lock_ver"] = item["lock_ver"]
         archive_item["updated_at"] = item["updated_at"]
         archive_item["last_actor"] = item["last_actor"]
+        # de-identify sensitive text fields before persistence/archive
+        for k in ("owner_summary", "reason", "last_msg", "note", "close_reason"):
+            if archive_item.get(k):
+                archive_item[k] = _mask_text(archive_item.get(k))
 
         event = _audit_event("resolve", actor, before, item, note=note)
-        # Audit must not be swallowed; audit failure must block state changes.
-        _audit(event)
-        # archive + cleanup + queue state update in same locked transaction; no swallowed exceptions.
-        if archive_fn:
-            archive_fn(archive_item)
-        if cleanup_fn:
-            cleanup_fn(uid)
-        q.pop(uid, None)
-        _save_q(q)
-        return {"ok": True, "item": item}
+
+        # Transaction strategy: preflight writeability, mutate state files, append audit last.
+        # If audit append fails, rollback mutated files. No ghost audit, no partial state.
+        audit_path = _audit_path()
+        os.makedirs(os.path.dirname(audit_path), exist_ok=True)
+        # preflight: ensure we can open audit file for append before mutating state
+        with open(audit_path, "a", encoding="utf-8") as _pf:
+            pass
+
+        # snapshot files for rollback
+        old_q = dict(q)
+        hist_path = os.path.join(ST, "hq_history.json")
+        sil_path = os.path.join(ST, "ai_silence.json")
+        auto_path = os.path.join(ST, "ai_auto.json")
+        hist_existed = os.path.exists(hist_path)
+        sil_existed = os.path.exists(sil_path)
+        auto_existed = os.path.exists(auto_path)
+        old_hist = _read_json_file(hist_path, [])
+        old_sil = _read_json_file(sil_path, {})
+        old_auto = _read_json_file(auto_path, {})
+
+        try:
+            if archive_fn:
+                archive_fn(archive_item)
+            if cleanup_fn:
+                cleanup_fn(uid)
+            new_q = dict(q)
+            new_q.pop(uid, None)
+            _atomic_write_json(HUMAN_Q, new_q)
+        except Exception:
+            # rollback any partial side effects
+            _restore_json_file(hist_path, hist_existed, old_hist)
+            _restore_json_file(sil_path, sil_existed, old_sil)
+            _restore_json_file(auto_path, auto_existed, old_auto)
+            _atomic_write_json(HUMAN_Q, old_q)
+            raise
+
+        try:
+            _append_audit(event)
+        except Exception:
+            # rollback state changes (no ghost audit)
+            _restore_json_file(hist_path, hist_existed, old_hist)
+            _restore_json_file(sil_path, sil_existed, old_sil)
+            _restore_json_file(auto_path, auto_existed, old_auto)
+            _atomic_write_json(HUMAN_Q, old_q)
+            raise
+        return {"ok": True, "item": _public_item(item)}
 
 
 def owner_summary(uid, actor="", summary="", needs_owner_decision=True, lock_ver=None):
-    return _mutate(uid, actor, "owner_summary", lock_ver=lock_ver, require_lock=True,
-                   patch={"status": "waiting_owner", "needs_owner_decision": bool(needs_owner_decision),
-                          "owner_summary": str(summary or "")[:500], "risk": "money"})
+    uid, err = _require_uid(uid)
+    if err:
+        return err
+    actor = str(actor or "").strip()
+    with _WLOCK:
+        q = _load_q()
+        raw = q.get(uid)
+        if raw is None:
+            return {"ok": False, "error": "not found", "uid": uid}
+        before = _norm(raw, uid=uid)
+        ok, cerr = _check_lock(before, lock_ver, required=True)
+        if not ok:
+            return cerr
+        allowed, aerr = _can_mutate_claimed(before, actor, allow_admin=True)
+        if not allowed:
+            return aerr
+        cur = _norm(dict(before), uid=uid)
+        cur.update({"status": "waiting_owner", "needs_owner_decision": bool(needs_owner_decision),
+                    "owner_summary": _mask_text(summary), "risk": "money"})
+        cur["updated_at"] = _now()
+        cur["last_actor"] = actor
+        cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
+        event = _audit_event("owner_summary", actor, before, cur, note=summary)
+        old_q = dict(q)
+        new_q = dict(q)
+        new_q[uid] = cur
+        _commit_queue(old_q, new_q, event)
+        return {"ok": True, "item": _public_item(cur)}
 
 
 def mark_escalated(uid, actor="", level=0, reason="", lock_ver=None):
+    uid, err = _require_uid(uid)
+    if err:
+        return err
+    actor = str(actor or "").strip()
     try:
         level = int(level or 0)
     except Exception:
         level = 0
-    return _mutate(uid, actor, "escalate", lock_ver=lock_ver, require_lock=True,
-                   patch={"escalate_level": level, "escalate_at": _now(), "note": str(reason or "")[:200]})
+    with _WLOCK:
+        q = _load_q()
+        raw = q.get(uid)
+        if raw is None:
+            return {"ok": False, "error": "not found", "uid": uid}
+        before = _norm(raw, uid=uid)
+        ok, cerr = _check_lock(before, lock_ver, required=True)
+        if not ok:
+            return cerr
+        allowed, aerr = _can_mutate_claimed(before, actor, allow_admin=True)
+        if not allowed:
+            return aerr
+        cur = _norm(dict(before), uid=uid)
+        cur.update({"escalate_level": level, "escalate_at": _now(), "note": _mask_text(reason)})
+        cur["updated_at"] = _now()
+        cur["last_actor"] = actor
+        cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
+        event = _audit_event("escalate", actor, before, cur, note=reason)
+        old_q = dict(q)
+        new_q = dict(q)
+        new_q[uid] = cur
+        _commit_queue(old_q, new_q, event)
+        return {"ok": True, "item": _public_item(cur)}
 
 
 def upsert_queue_item(uid, **fields):
@@ -280,12 +480,14 @@ def upsert_queue_item(uid, **fields):
         return err
     with _WLOCK:
         q = _load_q()
-        cur = _norm(q.get(uid) or {"uid": uid, "at": _now(), "ts": time.time()}, uid=uid)
+        cur = _norm(q.get(uid) or {"uid": uid, "at": _now(), "ts": time.time(), "created_at": _now()}, uid=uid)
         for k, v in (fields or {}).items():
             if v is not None:
                 cur[k] = v
         cur["uid"] = uid
         cur["updated_at"] = _now()
+        if not cur.get("created_at"):
+            cur["created_at"] = str(cur.get("at") or _now())
         q[uid] = cur
         _save_q(q)
-        return {"ok": True, "item": cur}
+        return {"ok": True, "item": _public_item(cur)}
