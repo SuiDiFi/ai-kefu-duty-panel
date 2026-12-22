@@ -2180,7 +2180,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, phq.owner_summary(str(b.get("uid") or ""), actor=actor,
                                                          summary=str(b.get("summary") or ""),
                                                          needs_owner_decision=bool(b.get("needs_owner_decision", True)),
-                                                         lock_ver=b.get("lock_ver")))
+                                                         lock_ver=b.get("lock_ver"),
+                                                         admin_override=bool(b.get("admin_override"))))
             except Exception as e:
                 return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/hq/escalate":
@@ -2192,7 +2193,8 @@ class H(BaseHTTPRequestHandler):
                 actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
                 return self._send(200, phq.mark_escalated(str(b.get("uid") or ""), actor=actor,
                                                          level=b.get("level") or 0, reason=str(b.get("reason") or ""),
-                                                         lock_ver=b.get("lock_ver")))
+                                                         lock_ver=b.get("lock_ver"),
+                                                         admin_override=bool(b.get("admin_override"))))
             except Exception as e:
                 return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/hq_close":

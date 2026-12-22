@@ -8,7 +8,7 @@ def run():
         mod = type(sys)("panel_common")
         mod.ST = os.path.join(td, "state")
         mod.HUMAN_Q = os.path.join(mod.ST, "human_queue.json")
-        mod.AI_SILENCE = os.path.join(mod.ST, "ai_silence.json")
+        mod.AI_SILENCE = os.path.join(mod.ST, "ai_transfer.json")
         mod.AI_AUTO = os.path.join(mod.ST, "ai_auto.json")
         mod.HQ_HIST = os.path.join(mod.ST, "hq_history.json")
         os.makedirs(mod.ST, exist_ok=True)
@@ -37,7 +37,7 @@ def run():
         phq = importlib.import_module("panel_hq")
 
         # seed legacy record (missing new fields) + silence/auto markers
-        mod.kw.save_json(mod.HUMAN_Q, {"1001": {"uid":"1001","kind":"refund","reason":"want refund","last_msg":"phone 13800138000","at":"2026-12-22 09:00:00","ts":1}})
+        mod.kw.save_json(mod.HUMAN_Q, {"1001": {"uid":"1001","kind":"refund","reason":"want refund","last_msg":"phone 13800138000 card ABCD-EFGH","at":"2026-12-22 09:00:00","ts":1}})
         mod.kw.save_json(mod.AI_SILENCE, {"1001": {"until": 9999999999}})
         mod.kw.save_json(mod.AI_AUTO, {"1001": {"on": True}})
 
@@ -51,8 +51,9 @@ def run():
         # legacy fields preserved
         assert item.get("created_at") == "2026-12-22 09:00:00"
         assert item.get("updated_at") == "2026-12-22 09:00:00"
-        # list response must be de-identified
-        assert "13800138000" not in json.dumps(r, ensure_ascii=False)
+        # list response must be de-identified (phone + hyphenated card code)
+        dumped_list = json.dumps(r, ensure_ascii=False)
+        assert "13800138000" not in dumped_list and "ABCD-EFGH" not in dumped_list
 
         # missing lock_ver must NOT allow claim (review finding)
         missing = phq.claim("1001", actor="op2")
@@ -67,6 +68,10 @@ def run():
         assert c["ok"] and c["item"]["status"] == "claimed" and c["item"]["assignee"] == "op1"
         ver = c["item"]["lock_ver"]
         assert ver == 1
+        # persisted queue must not keep raw sensitive legacy fields after mutation
+        stored_after_claim = mod.kw.load_json(mod.HUMAN_Q, {})["1001"]
+        dumped_stored = json.dumps(stored_after_claim, ensure_ascii=False)
+        assert "13800138000" not in dumped_stored and "ABCD-EFGH" not in dumped_stored
 
         # fresh lock_ver but different actor cannot hijack/release/resolve claimed item
         hijack = phq.claim("1001", actor="op2", lock_ver=ver)
@@ -113,6 +118,14 @@ def run():
         assert "SO123456789012345" not in str(stored.get("owner_summary") or "")
         assert "6222020000000000" not in str(stored.get("owner_summary") or "")
 
+        # waiting_owner item cannot be stolen by claim with fresh lock_ver
+        hijack_wait = phq.claim("1001", actor="op2", lock_ver=ver)
+        assert hijack_wait.get("conflict") is True and hijack_wait.get("error") == "already claimed"
+        # admin actor without explicit flag cannot mutate someone else's item
+        no_flag = phq.owner_summary("1001", actor="admin", summary="x", lock_ver=ver)
+        assert no_flag.get("conflict") is True and no_flag.get("error") == "assignee mismatch"
+        no_esc = phq.mark_escalated("1001", actor="admin", level=1, reason="x", lock_ver=ver)
+        assert no_esc.get("conflict") is True and no_esc.get("error") == "assignee mismatch"
         # resolve by wrong actor must fail
         denied = phq.resolve("1001", actor="not-owner", note="done", outcome="resolved", lock_ver=ver)
         assert denied.get("conflict") is True and denied.get("error") == "assignee mismatch"
@@ -288,7 +301,7 @@ def test_http_routes():
         base.ST = os.path.join(td, "state")
         os.makedirs(base.ST, exist_ok=True)
         base.HUMAN_Q = os.path.join(base.ST, "human_queue.json")
-        base.AI_SILENCE = os.path.join(base.ST, "ai_silence.json")
+        base.AI_SILENCE = os.path.join(base.ST, "ai_transfer.json")
         base.AI_AUTO = os.path.join(base.ST, "ai_auto.json")
         base.HQ_HIST = os.path.join(base.ST, "hq_history.json")
         base.HQ_HIST_MAX = 300

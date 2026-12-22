@@ -12,7 +12,7 @@ import re
 import time
 import datetime as _dt
 
-from panel_common import HUMAN_Q, ST, kw, _WLOCK
+from panel_common import HUMAN_Q, ST, kw, _WLOCK, AI_SILENCE, AI_AUTO, HQ_HIST
 
 HQ_AUDIT = os.path.join(ST, "hq_audit.jsonl")
 ADMIN_ACTORS = {"panel", "admin", "owner", "店主", "管理员"}
@@ -35,6 +35,9 @@ _SENSITIVE_RE = re.compile(r"(\d{4,})")
 _PHONE_RE = re.compile(r"(?<!\d)(1\d{10})(?!\d)")
 _ORDER_RE = re.compile(r"(?<![A-Za-z0-9])(S[A-Z0-9]{6,}|[A-Z]{1,4}\d{8,}|20\d{10,})(?![A-Za-z0-9])")
 _CODE_RE = re.compile(r"[A-Za-z0-9_-]{10,}")
+_DASH_CODE_RE = re.compile(r"\b[A-Za-z0-9]{3,}(?:[-_][A-Za-z0-9]{2,})+\b")
+_SENSITIVE_FIELDS = ("owner_summary", "reason", "last_msg", "first_msg", "card",
+                     "vision", "ordersn", "note", "close_reason", "media")
 
 
 def _mask_text(v, keep=0):
@@ -45,11 +48,32 @@ def _mask_text(v, keep=0):
     s = _PHONE_RE.sub("[phone]", s)
     s = _ORDER_RE.sub("[order]", s)
     s = _SENSITIVE_RE.sub(lambda m: "[n" + str(len(m.group(1))) + "]", s)
+    s = _DASH_CODE_RE.sub("[token]", s)
     s = _CODE_RE.sub("[token]", s)
     s = s.strip()
     if len(s) > 48:
         s = s[:48] + "...<redacted>"
     return s if s else "[redacted]"
+
+
+def _sanitize_value(v, depth=0):
+    if depth > 4:
+        return "[redacted]"
+    if isinstance(v, str):
+        return _mask_text(v)
+    if isinstance(v, dict):
+        return {str(k): _sanitize_value(val, depth + 1) for k, val in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_sanitize_value(x, depth + 1) for x in v]
+    return v
+
+
+def _sanitize_item(item):
+    it = dict(item or {})
+    for k in _SENSITIVE_FIELDS:
+        if it.get(k):
+            it[k] = _sanitize_value(it.get(k))
+    return it
 
 
 def _audit_path():
@@ -110,19 +134,8 @@ def _norm(item, uid=""):
 
 
 def _public_item(item):
-    """Return queue item safe for API listing (no raw sensitive owner summary)."""
-    it = _norm(item, uid=item.get("uid"))
-    if it.get("owner_summary"):
-        it["owner_summary"] = _mask_text(it.get("owner_summary"))
-    if it.get("close_reason"):
-        it["close_reason"] = _mask_text(it.get("close_reason"))
-    if it.get("note"):
-        it["note"] = _mask_text(it.get("note"))
-    if it.get("last_msg"):
-        it["last_msg"] = _mask_text(it.get("last_msg"))
-    if it.get("reason"):
-        it["reason"] = _mask_text(it.get("reason"))
-    return it
+    """Return queue item safe for API listing (no raw sensitive fields)."""
+    return _sanitize_item(_norm(item, uid=item.get("uid")))
 
 
 def list_queue(status="", assignee="", limit=200):
@@ -264,10 +277,11 @@ def claim(uid, assignee="", actor="", lock_ver=None, admin_reassign=False):
         ok, cerr = _check_lock(cur, lock_ver, required=True)
         if not ok:
             return cerr
-        if cur.get("status") == "claimed" and str(cur.get("assignee")) == assignee:
+        owner0 = str(cur.get("assignee") or "").strip()
+        if owner0 and owner0 == assignee and cur.get("status") in ("claimed", "waiting_owner"):
             return {"ok": True, "item": _public_item(cur), "idempotent": True}
-        if cur.get("status") == "claimed" and str(cur.get("assignee")) != assignee:
-            # fresh lock_ver cannot steal claimed item; admin must explicitly reassign.
+        if owner0 and owner0 != assignee:
+            # fresh lock_ver cannot steal claimed/waiting_owner item; admin must explicitly reassign.
             if not (admin_reassign and _is_admin(actor)):
                 return {"ok": False, "error": "already claimed", "conflict": True, "item": _public_item(cur)}
         before = _norm(dict(cur), uid=uid)
@@ -277,6 +291,7 @@ def claim(uid, assignee="", actor="", lock_ver=None, admin_reassign=False):
         cur["updated_at"] = _now()
         cur["last_actor"] = actor
         cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
+        cur = _sanitize_item(cur)
         old_q = dict(q)
         new_q = dict(q)
         new_q[uid] = cur
@@ -307,6 +322,7 @@ def release(uid, actor="", reason="", lock_ver=None, admin_release=False):
         cur["updated_at"] = _now()
         cur["last_actor"] = actor
         cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
+        cur = _sanitize_item(cur)
         event = _audit_event("release", actor, before, cur, note=reason)
         old_q = dict(q)
         new_q = dict(q)
@@ -353,10 +369,9 @@ def resolve(uid, actor="", note="", outcome="resolved", lock_ver=None, archive_f
         archive_item["lock_ver"] = item["lock_ver"]
         archive_item["updated_at"] = item["updated_at"]
         archive_item["last_actor"] = item["last_actor"]
-        # de-identify sensitive text fields before persistence/archive
-        for k in ("owner_summary", "reason", "last_msg", "note", "close_reason"):
-            if archive_item.get(k):
-                archive_item[k] = _mask_text(archive_item.get(k))
+        # de-identify sensitive fields before persistence/archive
+        item = _sanitize_item(item)
+        archive_item = _sanitize_item(archive_item)
 
         event = _audit_event("resolve", actor, before, item, note=note)
 
@@ -370,9 +385,9 @@ def resolve(uid, actor="", note="", outcome="resolved", lock_ver=None, archive_f
 
         # snapshot files for rollback
         old_q = dict(q)
-        hist_path = os.path.join(ST, "hq_history.json")
-        sil_path = os.path.join(ST, "ai_silence.json")
-        auto_path = os.path.join(ST, "ai_auto.json")
+        hist_path = os.path.abspath(HQ_HIST)
+        sil_path = os.path.abspath(AI_SILENCE)
+        auto_path = os.path.abspath(AI_AUTO)
         hist_existed = os.path.exists(hist_path)
         sil_existed = os.path.exists(sil_path)
         auto_existed = os.path.exists(auto_path)
@@ -408,7 +423,7 @@ def resolve(uid, actor="", note="", outcome="resolved", lock_ver=None, archive_f
         return {"ok": True, "item": _public_item(item)}
 
 
-def owner_summary(uid, actor="", summary="", needs_owner_decision=True, lock_ver=None):
+def owner_summary(uid, actor="", summary="", needs_owner_decision=True, lock_ver=None, admin_override=False):
     uid, err = _require_uid(uid)
     if err:
         return err
@@ -422,7 +437,7 @@ def owner_summary(uid, actor="", summary="", needs_owner_decision=True, lock_ver
         ok, cerr = _check_lock(before, lock_ver, required=True)
         if not ok:
             return cerr
-        allowed, aerr = _can_mutate_claimed(before, actor, allow_admin=True)
+        allowed, aerr = _can_mutate_claimed(before, actor, allow_admin=bool(admin_override))
         if not allowed:
             return aerr
         cur = _norm(dict(before), uid=uid)
@@ -431,6 +446,7 @@ def owner_summary(uid, actor="", summary="", needs_owner_decision=True, lock_ver
         cur["updated_at"] = _now()
         cur["last_actor"] = actor
         cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
+        cur = _sanitize_item(cur)
         event = _audit_event("owner_summary", actor, before, cur, note=summary)
         old_q = dict(q)
         new_q = dict(q)
@@ -439,7 +455,7 @@ def owner_summary(uid, actor="", summary="", needs_owner_decision=True, lock_ver
         return {"ok": True, "item": _public_item(cur)}
 
 
-def mark_escalated(uid, actor="", level=0, reason="", lock_ver=None):
+def mark_escalated(uid, actor="", level=0, reason="", lock_ver=None, admin_override=False):
     uid, err = _require_uid(uid)
     if err:
         return err
@@ -457,7 +473,7 @@ def mark_escalated(uid, actor="", level=0, reason="", lock_ver=None):
         ok, cerr = _check_lock(before, lock_ver, required=True)
         if not ok:
             return cerr
-        allowed, aerr = _can_mutate_claimed(before, actor, allow_admin=True)
+        allowed, aerr = _can_mutate_claimed(before, actor, allow_admin=bool(admin_override))
         if not allowed:
             return aerr
         cur = _norm(dict(before), uid=uid)
@@ -465,6 +481,7 @@ def mark_escalated(uid, actor="", level=0, reason="", lock_ver=None):
         cur["updated_at"] = _now()
         cur["last_actor"] = actor
         cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
+        cur = _sanitize_item(cur)
         event = _audit_event("escalate", actor, before, cur, note=reason)
         old_q = dict(q)
         new_q = dict(q)
@@ -488,6 +505,7 @@ def upsert_queue_item(uid, **fields):
         cur["updated_at"] = _now()
         if not cur.get("created_at"):
             cur["created_at"] = str(cur.get("at") or _now())
+        cur = _sanitize_item(cur)
         q[uid] = cur
         _save_q(q)
         return {"ok": True, "item": _public_item(cur)}
