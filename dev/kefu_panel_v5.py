@@ -1485,14 +1485,16 @@ class H(BaseHTTPRequestHandler):
                 pass
             return self._send(200, ov)
         if p == "/api/stream":
+            # Keep legacy default behavior when no paging/filter params are provided.
+            has_paging = any(k in q for k in ("days", "from", "to", "limit", "cursor", "n"))
             try:
                 days = int((q.get("days") or [3])[0])
             except Exception:
                 days = 3
             try:
-                limit = int((q.get("limit") or q.get("n") or [100])[0])
+                limit = int((q.get("limit") or q.get("n") or [400])[0])
             except Exception:
-                limit = 100
+                limit = 400
             try:
                 cursor = int((q.get("cursor") or [0])[0])
             except Exception:
@@ -1501,9 +1503,12 @@ class H(BaseHTTPRequestHandler):
             to_s = (q.get("to") or [""])[0]
             data = stream(limit, days=max(1, min(days, 30)), from_s=from_s, to_s=to_s, cursor=cursor)
             if isinstance(data, dict):
+                # legacy no-arg callers: return old rows shape only
+                if not has_paging:
+                    return self._send(200, {"rows": data.get("rows", [])})
                 data.setdefault("ok", True)
                 return self._send(200, data)
-            return self._send(200, {"ok": True, "rows": data, "total": len(data), "limit": limit, "cursor": 0, "next_cursor": None})
+            return self._send(200, {"rows": data})
         if p == "/api/bigdata":
             # AI 智能数据大屏：全部统计一次返回（IP 分布有缓存，不会每次都重解析）
             # ⚠️ 必须在 **GET** 区——前端 api('/api/bigdata') 不带 body，走的是 GET
@@ -1554,18 +1559,22 @@ class H(BaseHTTPRequestHandler):
                                     "days": max(1, min(d, 30))})
         if p == "/api/hq_history":
             try:
+                has_paging = any(k in q for k in ("from", "to", "status", "limit", "cursor"))
                 from_s = (q.get("from") or [""])[0]
                 to_s = (q.get("to") or [""])[0]
                 status = (q.get("status") or [""])[0]
                 try:
-                    limit = int((q.get("limit") or [100])[0])
+                    limit = int((q.get("limit") or [300])[0])
                 except Exception:
-                    limit = 100
+                    limit = 300
                 try:
                     cursor = int((q.get("cursor") or [0])[0])
                 except Exception:
                     cursor = 0
                 items = hist_load()
+                if not has_paging:
+                    # legacy shape
+                    return self._send(200, {"items": items})
                 try:
                     from panel_monitor import query_hq_history
                     data = query_hq_history(items, from_s=from_s, to_s=to_s, status=status, limit=limit, cursor=cursor)

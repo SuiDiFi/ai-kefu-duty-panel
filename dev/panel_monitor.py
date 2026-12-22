@@ -1,10 +1,10 @@
-﻿# -*- coding: utf-8 -*-
-"""panel_monitor.py - 只读监控快照/分页辅助（P0-A1）。
+# -*- coding: utf-8 -*-
+"""panel_monitor.py - ??????/?????P0-A1??
 
-目标：给值守台补可追溯的日快照与分页查询，不改变现有业务状态机。
-- 每日 stats 快照（JSONL + 日文件）保留 >= 90 天
-- /api/stream 支持 from/to/cursor/limit（兼容旧 rows）
-- /api/hq_history 支持 from/to/status/cursor/limit（兼容旧 items）
+??????????????????????????????
+- ?? stats ???JSON + ?? JSONL???? >= 90 ?
+- /api/stream ?? from/to/cursor/limit???? rows?
+- /api/hq_history ?? from/to/status/cursor/limit???? items?
 """
 from __future__ import annotations
 
@@ -12,12 +12,15 @@ import datetime as _dt
 import glob
 import json
 import os
+import threading
 import time
+import uuid
 
 from panel_common import AUDIT_DIR, ST, kw
 
 SNAP_DIR = os.path.join(ST, "monitor_snapshots")
 SNAP_INDEX = os.path.join(SNAP_DIR, "stats_snapshots.jsonl")
+_SNAP_LOCK = threading.RLock()
 
 
 def _mkdir():
@@ -42,20 +45,31 @@ def _parse_ts(s):
 def _in_range(ts, from_s, to_s):
     f = _parse_ts(from_s)
     t = _parse_ts(to_s)
-    if f and ts and ts < f:
+    has_range = bool(f or t)
+    if has_range and not ts:
         return False
-    # to 支持日期（含当天）
+    if f and ts < f:
+        return False
+    # to ?????????
     if t:
         to_raw = str(to_s or "").strip()
         if len(to_raw) <= 10:
             t = t + 24 * 3600 - 1
-        if ts and ts > t:
+        if ts > t:
             return False
     return True
 
 
 def _iso_day(ts=None):
     return _dt.datetime.fromtimestamp(ts or time.time()).strftime("%Y-%m-%d")
+
+
+def _atomic_write_json(path, obj):
+    _mkdir()
+    tmp = path + ".%s.%s.tmp" % (os.getpid(), uuid.uuid4().hex)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
 
 
 def _prune_old(days=90):
@@ -83,7 +97,7 @@ def _prune_old(days=90):
                     ts = _parse_ts(obj.get("generated_at") or obj.get("day"))
                     if ts >= int(cutoff):
                         keep.append(obj)
-            tmp = SNAP_INDEX + ".tmp"
+            tmp = SNAP_INDEX + ".%s.%s.tmp" % (os.getpid(), uuid.uuid4().hex)
             with open(tmp, "w", encoding="utf-8") as f:
                 for obj in keep[-5000:]:
                     f.write(json.dumps(obj, ensure_ascii=False) + "\n")
@@ -93,84 +107,96 @@ def _prune_old(days=90):
 
 
 def build_stats_snapshot(overview_obj=None, days_keep=90):
-    """构建每日快照（只读聚合，不改业务状态）。"""
-    ov = overview_obj or {}
-    needs = ov.get("needs") if isinstance(ov.get("needs"), list) else []
-    needs_by_kind = {}
-    for n in needs:
-        k = str((n or {}).get("kind") or "unknown")
-        needs_by_kind[k] = needs_by_kind.get(k, 0) + 1
-    pending = ov.get("pending_actions") if isinstance(ov.get("pending_actions"), list) else []
-    pend_by_status = {}
-    pend_by_action = {}
-    for p in pending:
-        st = str((p or {}).get("status") or "unknown")
-        ac = str((p or {}).get("action") or "unknown")
-        pend_by_status[st] = pend_by_status.get(st, 0) + 1
-        pend_by_action[ac] = pend_by_action.get(ac, 0) + 1
-    hist = kw.load_json(os.path.join(ST, "hq_history.json"), []) or []
-    if not isinstance(hist, list):
-        hist = []
-    today = _iso_day()
-    hist_today = 0
-    for r in hist:
-        at = str((r or {}).get("at") or (r or {}).get("closed_at") or "")
-        if at.startswith(today):
-            hist_today += 1
-    stats = ov.get("stats") if isinstance(ov.get("stats"), dict) else {}
-    ai = {
-        "total": int(stats.get("total") or 0),
-        "reply": int(stats.get("reply") or 0),
-        "transfer": int(stats.get("transfer") or 0),
-        "silence": int(stats.get("silence") or 0),
-        "takeover": int(stats.get("takeover") or 0),
-    }
-    snap = {
-        "day": today,
-        "generated_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "open_cplts": ov.get("open_cplts") if isinstance(ov.get("open_cplts"), dict) else {"total": 0},
-        "needs": {"total": len(needs), "by_kind": needs_by_kind},
-        "pending_actions": {"total": len(pending), "by_status": pend_by_status, "by_action": pend_by_action},
-        "ai": ai,
-        "hq_history": {"total": len(hist), "today_new": hist_today},
-        "mode": ov.get("mode"),
-        "paused": bool(ov.get("paused")),
-    }
-    # keep only de-identified aggregate fields
-    _mkdir()
-    day_fp = os.path.join(SNAP_DIR, "stats_%s.json" % today)
-    tmp = day_fp + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(snap, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, day_fp)
-    # append/update index line (one per generation; cheap and auditable)
-    with open(SNAP_INDEX, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"day": snap["day"], "generated_at": snap["generated_at"],
-                            "open_total": (snap["open_cplts"] or {}).get("total", 0),
-                            "needs_total": snap["needs"]["total"],
-                            "pending_total": snap["pending_actions"]["total"],
-                            "ai_total": ai["total"], "ai_transfer": ai["transfer"]},
-                           ensure_ascii=False) + "\n")
-    _prune_old(days_keep)
-    return snap
+    """???????????????????"""
+    with _SNAP_LOCK:
+        ov = overview_obj or {}
+        needs = ov.get("needs") if isinstance(ov.get("needs"), list) else []
+        needs_by_kind = {}
+        for n in needs:
+            k = str((n or {}).get("kind") or "unknown")
+            needs_by_kind[k] = needs_by_kind.get(k, 0) + 1
+        pending = ov.get("pending_actions") if isinstance(ov.get("pending_actions"), list) else []
+        pend_by_status = {}
+        pend_by_action = {}
+        for p in pending:
+            it = p if isinstance(p, dict) else {}
+            st = str(it.get("status") or "unknown")
+            ac = str(it.get("action") or it.get("type") or "unknown")
+            pend_by_status[st] = pend_by_status.get(st, 0) + 1
+            pend_by_action[ac] = pend_by_action.get(ac, 0) + 1
+        hist = kw.load_json(os.path.join(ST, "hq_history.json"), []) or []
+        if not isinstance(hist, list):
+            hist = []
+        today = _iso_day()
+        hist_today = 0
+        for r in hist:
+            if not isinstance(r, dict):
+                continue
+            at = str(r.get("at") or r.get("time") or "")
+            if at.startswith(today):
+                hist_today += 1
+        stats = ov.get("stats") if isinstance(ov.get("stats"), dict) else {}
+        ai = {
+            "total": int(stats.get("total") or 0),
+            "reply": int(stats.get("reply") or 0),
+            "transfer": int(stats.get("transfer") or 0),
+            "silence": int(stats.get("silence") or 0),
+            "takeover": int(stats.get("takeover") or 0),
+        }
+        oc = ov.get("open_cplts")
+        if isinstance(oc, list):
+            open_total = len(oc)
+        elif isinstance(oc, dict):
+            open_total = int(oc.get("total") or 0)
+        else:
+            try:
+                open_total = int(oc or 0)
+            except Exception:
+                open_total = 0
+        snap = {
+            "day": today,
+            "generated_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "open_cplts": {"total": open_total},
+            "needs": {"total": len(needs), "by_kind": needs_by_kind},
+            "pending_actions": {"total": len(pending), "by_status": pend_by_status, "by_action": pend_by_action},
+            "ai": ai,
+            "hq_history": {"total": len(hist), "today_new": hist_today},
+            "mode": ov.get("mode"),
+            "paused": bool(ov.get("paused")),
+        }
+        # keep only de-identified aggregate fields
+        _mkdir()
+        day_fp = os.path.join(SNAP_DIR, "stats_%s.json" % today)
+        _atomic_write_json(day_fp, snap)
+        # append index line (one per generation; cheap and auditable)
+        with open(SNAP_INDEX, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"day": snap["day"], "generated_at": snap["generated_at"],
+                                "open_total": (snap["open_cplts"] or {}).get("total", 0),
+                                "needs_total": snap["needs"]["total"],
+                                "pending_total": snap["pending_actions"]["total"],
+                                "ai_total": ai["total"], "ai_transfer": ai["transfer"]},
+                               ensure_ascii=False) + "\n")
+        _prune_old(days_keep)
+        return snap
 
 
 def maybe_daily_snapshot(overview_fn, hour=8, minute=30, days_keep=90):
-    """在 08:30 后首次请求时生成当日快照（无额外调度依赖）。"""
+    """? 08:30 ?????????????????????????"""
     _mkdir()
-    now = _dt.datetime.now()
-    if (now.hour, now.minute) < (int(hour), int(minute)):
-        return {"ok": False, "skipped": "before_window", "day": now.strftime("%Y-%m-%d")}
-    day = now.strftime("%Y-%m-%d")
-    day_fp = os.path.join(SNAP_DIR, "stats_%s.json" % day)
-    if os.path.exists(day_fp):
-        return {"ok": True, "skipped": "exists", "day": day, "path": day_fp}
-    try:
-        ov = overview_fn() if callable(overview_fn) else overview_fn
-    except Exception as e:
-        return {"ok": False, "error": str(e)[:160], "day": day}
-    snap = build_stats_snapshot(ov, days_keep=days_keep)
-    return {"ok": True, "created": True, "day": day, "path": day_fp, "snapshot": snap}
+    with _SNAP_LOCK:
+        now = _dt.datetime.now()
+        if (now.hour, now.minute) < (int(hour), int(minute)):
+            return {"ok": False, "skipped": "before_window", "day": now.strftime("%Y-%m-%d")}
+        day = now.strftime("%Y-%m-%d")
+        day_fp = os.path.join(SNAP_DIR, "stats_%s.json" % day)
+        if os.path.exists(day_fp):
+            return {"ok": True, "skipped": "exists", "day": day, "path": day_fp}
+        try:
+            ov = overview_fn() if callable(overview_fn) else overview_fn
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:160], "day": day}
+        snap = build_stats_snapshot(ov, days_keep=days_keep)
+        return {"ok": True, "created": True, "day": day, "path": day_fp, "snapshot": snap}
 
 
 def list_snapshots(days=90, limit=120):
@@ -191,9 +217,35 @@ def list_snapshots(days=90, limit=120):
     return out
 
 
-def _iter_audit_rows(days=30):
+def _iter_audit_rows(days=30, from_s="", to_s=""):
     files = sorted(glob.glob(os.path.join(AUDIT_DIR, "ai_*.jsonl")))
-    for fp in files[-max(1, int(days or 30)):]:
+    if not files:
+        return
+    # When an explicit time range is provided, pick files by date name when possible.
+    if str(from_s or "").strip() or str(to_s or "").strip():
+        f_day = str(from_s or "")[:10].replace("-", "")
+        t_day = str(to_s or "")[:10].replace("-", "")
+        selected = []
+        for fp in files:
+            base = os.path.basename(fp)
+            # expected: ai_YYYYMMDD.jsonl
+            day = ""
+            if base.startswith("ai_") and base.endswith(".jsonl"):
+                day = base[3:11]
+            if day.isdigit():
+                if f_day and day < f_day:
+                    continue
+                if t_day and day > t_day:
+                    continue
+                selected.append(fp)
+            else:
+                # unknown naming: keep it safe
+                selected.append(fp)
+        files = selected
+    else:
+        files = files[-max(1, int(days or 30)):]
+
+    for fp in files:
         try:
             with open(fp, "r", encoding="utf-8") as f:
                 for line in f:
@@ -213,7 +265,7 @@ def _iter_audit_rows(days=30):
 
 def query_stream(days=30, from_s="", to_s="", limit=100, cursor=0):
     rows = []
-    for r in _iter_audit_rows(days=days):
+    for r in _iter_audit_rows(days=days, from_s=from_s, to_s=to_s):
         ts = int(r.get("_ts") or 0)
         if not _in_range(ts, from_s, to_s):
             continue
@@ -248,7 +300,8 @@ def query_hq_history(items, from_s="", to_s="", status="", limit=100, cursor=0):
     for r in src:
         if not isinstance(r, dict):
             continue
-        ts = _parse_ts(r.get("at") or r.get("closed_at") or r.get("time"))
+        # Prefer creation/open time (at) over archive time (closed_at) to avoid cross-day misplacement.
+        ts = _parse_ts(r.get("at") or r.get("time") or r.get("created_at") or r.get("closed_at"))
         if not _in_range(ts, from_s, to_s):
             continue
         if st:
@@ -256,8 +309,9 @@ def query_hq_history(items, from_s="", to_s="", status="", limit=100, cursor=0):
             if r_status != st:
                 continue
         rows.append(r)
+
     def _k(x):
-        return (str(x.get("at") or x.get("closed_at") or ""), str(x.get("uid") or ""))
+        return (str(x.get("at") or x.get("time") or x.get("created_at") or x.get("closed_at") or ""), str(x.get("uid") or ""))
     rows.sort(key=_k, reverse=True)
     total = len(rows)
     try:

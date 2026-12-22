@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-import json, os, tempfile, shutil, importlib, sys
+import json, os, tempfile, shutil, importlib, sys, threading
 
 def run():
     td = tempfile.mkdtemp(prefix="pmon_")
@@ -23,29 +23,79 @@ def run():
         # ensure clean import
         sys.modules.pop("panel_monitor", None)
         pm = importlib.import_module("panel_monitor")
-        # build snapshot
+
+        # build snapshot with REAL overview shape (open_cplts list, pending uses type)
         ov = {"stats":{"total":10,"reply":7,"transfer":2,"silence":1,"takeover":0},
               "needs":[{"kind":"queue"},{"kind":"silence"}],
-              "pending_actions":[{"status":"pending","action":"send_msg"}],
-              "open_cplts":{"total":3},"mode":"live","paused":False}
-        # write hq_history for count
-        with open(os.path.join(mod.ST, "hq_history.json"), "w", encoding="utf-8") as f:
-            json.dump([{"at":"2099-01-01 00:00:00","uid":"1"}], f)
+              "pending_actions":[{"status":"pending","type":"send_msg"}],
+              "open_cplts":[{"id":1},{"id":2},{"id":3}],"mode":"live","paused":False}
         snap = pm.build_stats_snapshot(ov, days_keep=90)
+        assert snap["open_cplts"]["total"] == 3
+        assert snap["pending_actions"]["by_action"]["send_msg"] == 1
+        assert snap["pending_actions"]["by_action"].get("unknown", 0) == 0
         assert snap["ai"]["transfer"] == 2
-        assert snap["needs"]["total"] == 2
-        # query_hq_history pagination
-        items=[{"uid":"1","at":"2026-12-20 10:00:00","status":"closed"},
-               {"uid":"2","at":"2026-12-21 10:00:00","status":"closed"},
-               {"uid":"3","at":"2026-12-22 10:00:00","status":"open"}]
-        r = pm.query_hq_history(items, from_s="2026-12-21", to_s="2026-12-22", limit=1, cursor=0)
-        assert r["total"] == 2 and len(r["items"]) == 1 and r["next_cursor"] == 1
-        # stream query from audit
-        day = "20261222"
-        with open(os.path.join(mod.AUDIT_DIR, f"ai_{day}.jsonl"), "w", encoding="utf-8") as f:
-            f.write(json.dumps({"at":"2026-12-22 09:00:00","uid":"9","user_msg":"hi","reply":"ok","action":"reply","sent":True,"latency_ms":12})+"\n")
-        s = pm.query_stream(days=30, from_s="2026-12-22", to_s="2026-12-22", limit=10, cursor=0)
-        assert s["total"] == 1 and s["rows"][0]["uid"] == "9"
+
+        # hq_history: prefer at over closed_at; no-timestamp must not leak into ranged query
+        items = [{"uid":"u1","closed_at":"2026-12-21 10:00:00","at":"2026-12-21 10:00:00","status":"closed"},
+                 {"uid":"u2","closed_at":"2026-12-22 10:00:00","at":"2026-12-21 09:00:00","status":"closed"},
+                 {"uid":"u3","closed_at":"","at":"","status":"closed"}]
+        p = pm.query_hq_history(items, from_s="2026-12-21", to_s="2026-12-21", limit=1, cursor=0)
+        assert p["total"] == 2
+        assert p["items"][0]["uid"] == "u1"
+        assert p["next_cursor"] == 1
+        p2 = pm.query_hq_history(items, from_s="2026-12-21", to_s="2026-12-21", limit=1, cursor=p["next_cursor"])
+        assert p2["items"][0]["uid"] == "u2"
+        p3 = pm.query_hq_history(items, from_s="2026-12-21", to_s="2026-12-21", limit=10, cursor=0)
+        assert all(x.get("uid") != "u3" for x in p3["items"])
+
+        # stream pagination across 14+ days with explicit from/to (must not be limited to last 3 files)
+        for d in range(1, 20):
+            day = "202612%02d" % d
+            fp = os.path.join(mod.AUDIT_DIR, "ai_%s.jsonl" % day)
+            with open(fp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"at": "2026-12-%02d 10:00:00" % d, "uid": str(d), "user_msg":"m","reply":"r","action":"ai_reply","sent":True,"tools":[],"latency_ms":1,"skip":"","transfer":{}}, ensure_ascii=False) + "\n")
+        s = pm.query_stream(days=30, from_s="2026-12-01", to_s="2026-12-19", limit=5, cursor=0)
+        assert s["total"] == 19
+        assert len(s["rows"]) == 5
+        assert s["next_cursor"] == 5
+        s_last = pm.query_stream(days=30, from_s="2026-12-01", to_s="2026-12-05", limit=10, cursor=0)
+        assert s_last["total"] == 5
+
+        # maybe_daily_snapshot idempotent and concurrent-safe
+        calls = {"n": 0}
+        def ovfn():
+            calls["n"] += 1
+            return ov
+        import datetime as _real_dt
+        fixed_now = _real_dt.datetime(2026, 12, 22, 8, 31, 0)
+        class FakeDatetimeModule:
+            class datetime:
+                @classmethod
+                def now(cls):
+                    return fixed_now
+                @staticmethod
+                def strptime(*a, **k):
+                    return _real_dt.datetime.strptime(*a, **k)
+                @staticmethod
+                def fromtimestamp(*a, **k):
+                    return _real_dt.datetime.fromtimestamp(*a, **k)
+        old_dt_mod = pm._dt
+        pm._dt = FakeDatetimeModule
+        try:
+            dayfp = os.path.join(mod.ST, "monitor_snapshots", "stats_2026-12-22.json")
+            if os.path.exists(dayfp): os.remove(dayfp)
+            results = []
+            def worker():
+                results.append(pm.maybe_daily_snapshot(ovfn, hour=8, minute=30, days_keep=90))
+            threads = [threading.Thread(target=worker) for _ in range(6)]
+            for th in threads: th.start()
+            for th in threads: th.join()
+            assert sum(1 for r in results if r.get("created")) == 1
+            assert sum(1 for r in results if r.get("skipped") == "exists") >= 1
+            snaps = pm.list_snapshots(days=90)
+            assert len(snaps) == 1
+        finally:
+            pm._dt = old_dt_mod
         print("PANEL_MONITOR_OK")
     finally:
         shutil.rmtree(td, ignore_errors=True)

@@ -330,7 +330,7 @@ def overview():
 
 
 def stream(n=80, days=3, from_s="", to_s="", cursor=0):
-    """????????????? from_s/to_s/cursor ????? dict?"""
+    """Query AI audit stream. Returns dict (paged/compatible)."""
     try:
         from panel_monitor import query_stream
         paged = query_stream(days=days, from_s=from_s, to_s=to_s, limit=n, cursor=cursor)
@@ -364,5 +364,4 @@ def stream(n=80, days=3, from_s="", to_s="", cursor=0):
             "skip": r.get("skip", ""), "transfer": (r.get("transfer") or {}).get("reason", ""),
         } for r in rows[::-1][:max(1, int(n or 80))]], "total": len(rows), "limit": n, "cursor": 0, "next_cursor": None,
             "days": max(1, int(days or 3)), "from": from_s or "", "to": to_s or ""}
-    use_paged = bool(str(from_s or "").strip() or str(to_s or "").strip() or int(cursor or 0))
-    return paged if use_paged else paged.get("rows", [])
+    return paged
