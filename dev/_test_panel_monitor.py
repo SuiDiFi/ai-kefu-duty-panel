@@ -68,6 +68,7 @@ def run():
             return ov
         import datetime as _real_dt
         fixed_now = _real_dt.datetime(2026, 12, 22, 8, 31, 0)
+        fixed_ts = fixed_now.timestamp()
         class FakeDatetimeModule:
             class datetime:
                 @classmethod
@@ -80,10 +81,16 @@ def run():
                 def fromtimestamp(*a, **k):
                     return _real_dt.datetime.fromtimestamp(*a, **k)
         old_dt_mod = pm._dt
+        old_time_time = pm.time.time
         pm._dt = FakeDatetimeModule
+        pm.time.time = lambda: fixed_ts
         try:
             dayfp = os.path.join(mod.ST, "monitor_snapshots", "stats_2026-12-22.json")
             if os.path.exists(dayfp): os.remove(dayfp)
+            # simulate stale file from another day should not be counted as same-day snapshot
+            stale = os.path.join(mod.ST, "monitor_snapshots", "stats_2026-12-21.json")
+            with open(stale, "w", encoding="utf-8") as f:
+                json.dump({"day":"2026-12-21","generated_at":"2026-12-21 08:31:00","open_cplts":{"total":1},"needs":{"total":0},"pending_actions":{"total":0},"ai":{"total":0,"transfer":0}}, f)
             results = []
             def worker():
                 results.append(pm.maybe_daily_snapshot(ovfn, hour=8, minute=30, days_keep=90))
@@ -93,9 +100,11 @@ def run():
             assert sum(1 for r in results if r.get("created")) == 1
             assert sum(1 for r in results if r.get("skipped") == "exists") >= 1
             snaps = pm.list_snapshots(days=90)
-            assert len(snaps) == 1
+            assert any(s.get("day") == "2026-12-22" for s in snaps)
+            assert len([s for s in snaps if s.get("day") == "2026-12-22"]) == 1
         finally:
             pm._dt = old_dt_mod
+            pm.time.time = old_time_time
         print("PANEL_MONITOR_OK")
     finally:
         shutil.rmtree(td, ignore_errors=True)
