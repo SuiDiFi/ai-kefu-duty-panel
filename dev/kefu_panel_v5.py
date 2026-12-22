@@ -1476,9 +1476,34 @@ class H(BaseHTTPRequestHandler):
         if p in ("/", "/index.html"):
             return self._send(200, page_html(), "text/html; charset=utf-8")
         if p == "/api/overview":
-            return self._send(200, overview())
+            ov = overview()
+            # P0-A1: ?? 08:30 ??? overview ????????????>=90??
+            try:
+                from panel_monitor import maybe_daily_snapshot
+                maybe_daily_snapshot(lambda: ov, hour=8, minute=30, days_keep=90)
+            except Exception:
+                pass
+            return self._send(200, ov)
         if p == "/api/stream":
-            return self._send(200, {"rows": stream(400)})
+            try:
+                days = int((q.get("days") or [3])[0])
+            except Exception:
+                days = 3
+            try:
+                limit = int((q.get("limit") or q.get("n") or [100])[0])
+            except Exception:
+                limit = 100
+            try:
+                cursor = int((q.get("cursor") or [0])[0])
+            except Exception:
+                cursor = 0
+            from_s = (q.get("from") or [""])[0]
+            to_s = (q.get("to") or [""])[0]
+            data = stream(limit, days=max(1, min(days, 30)), from_s=from_s, to_s=to_s, cursor=cursor)
+            if isinstance(data, dict):
+                data.setdefault("ok", True)
+                return self._send(200, data)
+            return self._send(200, {"ok": True, "rows": data, "total": len(data), "limit": limit, "cursor": 0, "next_cursor": None})
         if p == "/api/bigdata":
             # AI 智能数据大屏：全部统计一次返回（IP 分布有缓存，不会每次都重解析）
             # ⚠️ 必须在 **GET** 区——前端 api('/api/bigdata') 不带 body，走的是 GET
@@ -1529,9 +1554,27 @@ class H(BaseHTTPRequestHandler):
                                     "days": max(1, min(d, 30))})
         if p == "/api/hq_history":
             try:
-                return self._send(200, {"items": hist_load()})
+                from_s = (q.get("from") or [""])[0]
+                to_s = (q.get("to") or [""])[0]
+                status = (q.get("status") or [""])[0]
+                try:
+                    limit = int((q.get("limit") or [100])[0])
+                except Exception:
+                    limit = 100
+                try:
+                    cursor = int((q.get("cursor") or [0])[0])
+                except Exception:
+                    cursor = 0
+                items = hist_load()
+                try:
+                    from panel_monitor import query_hq_history
+                    data = query_hq_history(items, from_s=from_s, to_s=to_s, status=status, limit=limit, cursor=cursor)
+                except Exception:
+                    data = {"items": items, "total": len(items) if isinstance(items, list) else 0, "limit": limit, "cursor": 0, "next_cursor": None}
+                data.setdefault("ok", True)
+                return self._send(200, data)
             except Exception as e:
-                return self._send(200, {"items": [], "error": str(e)[:160]})
+                return self._send(200, {"ok": False, "items": [], "error": str(e)[:160]})
         if p == "/api/hanging_fact":
             # 疑似悬空单的全链路事实（只读商城库，不登录码支付、不写任何数据）
             try:

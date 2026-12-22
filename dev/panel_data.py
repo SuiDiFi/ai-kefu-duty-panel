@@ -329,44 +329,40 @@ def overview():
     }
 
 
-def stream(n=80, days=3):
-    """会话流水：最近 days 天的 AI 审计记录（新的在前）。
-
-    ⚠️ 原来只用 today_audit() 只读「今天」，于是凌晨 / 当天 AI 还没活动时
-       页面永远空 —— 老板 2026-10-25 反馈「点了几次都是空的」。
-       但历史数据是有的（10-24 有 167 条），只是不在今天。
-       改成默认看最近 3 天，排查「AI 刚才为什么这么答」时才拿得到东西。
-
-    days=1 等价于原来的「只看今天」。
-    """
-    import glob
-    rows = []
+def stream(n=80, days=3, from_s="", to_s="", cursor=0):
+    """????????????? from_s/to_s/cursor ????? dict?"""
     try:
-        files = sorted(glob.glob(os.path.join(AUDIT_DIR, "ai_*.jsonl")))
-        for fp in files[-max(1, int(days or 1)):]:
-            try:
-                with open(fp, "r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            rows.append(json.loads(line))
-                        except Exception:
-                            continue
-            except Exception:
-                continue
+        from panel_monitor import query_stream
+        paged = query_stream(days=days, from_s=from_s, to_s=to_s, limit=n, cursor=cursor)
     except Exception:
+        import glob
         rows = []
-    rows = rows[-600:]
-    out = []
-    for r in rows[::-1][:n]:
-        out.append({
+        try:
+            files = sorted(glob.glob(os.path.join(AUDIT_DIR, "ai_*.jsonl")))
+            for fp in files[-max(1, int(days or 1)):]:
+                try:
+                    with open(fp, "r", encoding="utf-8") as f:
+                        for line in f:
+                            line = line.strip()
+                            if not line:
+                                continue
+                            try:
+                                rows.append(json.loads(line))
+                            except Exception:
+                                continue
+                except Exception:
+                    continue
+        except Exception:
+            rows = []
+        rows = rows[-600:]
+        paged = {"rows": [{
             "at": r.get("at", ""), "uid": str(r.get("uid") or ""),
             "user_msg": (r.get("user_msg") or "")[:200],
             "reply": (r.get("reply") or "")[:300],
             "action": r.get("action", ""), "sent": r.get("sent"),
             "tools": r.get("tools") or [], "latency_ms": r.get("latency_ms", 0),
             "skip": r.get("skip", ""), "transfer": (r.get("transfer") or {}).get("reason", ""),
-        })
-    return out
+        } for r in rows[::-1][:max(1, int(n or 80))]], "total": len(rows), "limit": n, "cursor": 0, "next_cursor": None,
+            "days": max(1, int(days or 3)), "from": from_s or "", "to": to_s or ""}
+    use_paged = bool(str(from_s or "").strip() or str(to_s or "").strip() or int(cursor or 0))
+    return paged if use_paged else paged.get("rows", [])
