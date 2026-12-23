@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -150,17 +151,95 @@ try:
     assert stt.get("version") == ver and stt.get("release_notes") == notes, "status 未带版本/说明"
     print("release notes:", ver, len(notes), "lines")
 
-    # 4) 验证真实面板用的 Popen 拉起路径（worker 能独立写状态文件）
+    # 3.6) systemd-run 独立 transient unit 启动命令 + 缺 systemd-run 时拒绝旧回退
+    argv = U._spawn_systemd_argv("/usr/bin/systemd-run", "1799_1234",
+                                 "/root/kefu_ops/state/system_update_worker.err")
+    assert argv[0] == "/usr/bin/systemd-run"
+    assert any(a.startswith("--unit=kefu-update-") for a in argv)
+    assert "--collect" in argv and "--quiet" in argv
+    assert any(a.startswith("--property=StandardOutput=append:") for a in argv)
+    assert any(a.startswith("--property=StandardError=append:") for a in argv)
+    assert argv[-2:] == ["--worker", "1799_1234"] and "--" in argv
+    old_mode, old_which, old_run = U.WORKER_MODE, U.shutil.which, U.subprocess.run
+    captured = {}
+
+    def _fake_srun_run(cmd, **kw):
+        captured["cmd"] = cmd
+        captured["kw"] = kw
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    try:
+        U.WORKER_MODE = "systemd"
+        U.shutil.which = lambda name: "/usr/bin/systemd-run" if name == "systemd-run" else None
+        U.subprocess.run = _fake_srun_run
+        ok_s, detail_s = U._spawn({"action": "update", "pr": "#123", "operator": "tester",
+                                   "from_sha": "abc"})
+        assert ok_s and detail_s.startswith("kefu-update-"), (ok_s, detail_s)
+        assert captured["cmd"][0] == "/usr/bin/systemd-run"
+        assert "--worker" in captured["cmd"]
+        U.shutil.which = lambda name: None
+        ok_missing, msg_missing = U._spawn({"action": "update", "pr": "#123",
+                                            "operator": "tester", "from_sha": "abc"})
+        assert ok_missing is False and "systemd-run" in msg_missing, (ok_missing, msg_missing)
+    finally:
+        U.WORKER_MODE, U.shutil.which, U.subprocess.run = old_mode, old_which, old_run
+
+    # 3.7) 旧 worker 在重启面板时被 systemd 杀掉 -> 新面板回读 HEAD+健康后自动标成功
+    head_now = g(["rev-parse", "HEAD"])
+    old_alive = U._alive
+    try:
+        U._alive = lambda pid: False
+        U._write(U.STATE_FILE, {"phase": "restart", "running": True, "pid": 999999,
+                                "to_sha": head_now[:12], "started_at": "2026-01-01 00:00:00",
+                                "ended_at": "", "last_ok": None, "last_detail": ""})
+        stt = U.status()
+        print("auto-recover:", stt["phase"], stt["last_ok"], stt["last_detail"])
+        assert stt["phase"] == "success" and stt["last_ok"] is True and stt["running"] is False, stt
+        U._write(U.STATE_FILE, {"phase": "verify", "running": True, "pid": 999999,
+                                "to_sha": head_now[:12], "started_at": "2026-01-01 00:00:00",
+                                "ended_at": "", "last_ok": None, "last_detail": ""})
+        stt2 = U.status()
+        assert stt2["phase"] == "failed" and stt2["running"] is False, stt2
+        U._write(U.STATE_FILE, {"phase": "restart", "running": True, "pid": 999999,
+                                "to_sha": "deadbeef0000", "started_at": "2026-01-01 00:00:00",
+                                "ended_at": "", "last_ok": None, "last_detail": ""})
+        stt3 = U.status()
+        assert stt3["phase"] == "failed", stt3
+
+        # 宽限期：健康未通过先保持 running，超时才标 failed
+        old_quick = U._quick_health
+        try:
+            U._quick_health = lambda cfg: False
+            U._write(U.STATE_FILE, {"phase": "restart", "running": True, "pid": 999999,
+                                    "to_sha": head_now[:12], "started_at": "2026-01-01 00:00:00",
+                                    "ended_at": "", "last_ok": None, "last_detail": ""})
+            stt_wait = U.status()
+            assert stt_wait["running"] is True and stt_wait["phase"] == "restart", stt_wait
+            old_ts = time.time() - 200
+            os.utime(U.STATE_FILE, (old_ts, old_ts))
+            stt_exp = U.status()
+            assert stt_exp["running"] is False and stt_exp["phase"] == "failed", stt_exp
+        finally:
+            U._quick_health = old_quick
+    finally:
+        U._alive = old_alive
+
+    # 4) 验证真实面板用的 worker 拉起路径（本地测试显式 direct；线上走 systemd-run）
     shutil.copy(os.path.join(HERE, "panel_update.py"), os.path.join(TMP, "panel_update.py"))
     before = set(os.listdir(U.ST))
-    ok, pid = U._spawn({"action": "update", "pr": "#123", "operator": "tester",
-                        "from_sha": g(["rev-parse", "HEAD"])[:12]})
-    assert ok, pid
-    time.sleep(4)
-    after = set(os.listdir(U.ST))
-    state = U._state()
-    print("spawn probe:", pid, state["phase"], sorted(after - before))
-    assert state["phase"] != "idle", "worker 没有写状态文件：" + sorted(after - before)
+    old_mode = U.WORKER_MODE
+    U.WORKER_MODE = "direct"
+    try:
+        ok, pid = U._spawn({"action": "update", "pr": "#123", "operator": "tester",
+                            "from_sha": g(["rev-parse", "HEAD"])[:12]})
+        assert ok, pid
+        time.sleep(4)
+        after = set(os.listdir(U.ST))
+        state = U._state()
+        print("spawn probe:", pid, state["phase"], sorted(after - before))
+        assert state["phase"] != "idle", "worker 没有写状态文件：" + sorted(after - before)
+    finally:
+        U.WORKER_MODE = old_mode
     print("ALL_TESTS_PASSED")
 finally:
     srv.shutdown()

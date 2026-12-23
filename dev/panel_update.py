@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import shutil
 import sys
 import time
 import urllib.request
@@ -31,6 +32,9 @@ LOG_FILE = os.path.join(ST, "system_update.log")
 ALERT_FILE = os.path.join(ST, "system_update_alert.json")
 JOB_PREFIX = "system_update_job_"
 LOG_MAX = 500
+# auto = 用 systemd-run 独立 transient unit（线上）；direct 仅本地/非 systemd 测试显式使用
+WORKER_MODE = os.environ.get("KEFU_UPDATE_WORKER_MODE", "auto").strip().lower()
+RECOVER_GRACE_SEC = 90
 PHASES = ("idle", "precheck", "backup", "pull", "verify", "restart",
           "health", "success", "rollback", "rolled_back", "failed")
 
@@ -251,14 +255,66 @@ def visible(user=None, admin_user=""):
     return bool(who) and who in allow
 
 
+def _quick_health(cfg):
+    """轻量健康检查：health_url 非 5xx 且配置的服务均 active。"""
+    url = cfg.get("health_url") or ""
+    if url:
+        try:
+            r = urllib.request.urlopen(url, timeout=3)
+            r.read(64)
+            if getattr(r, "status", 200) >= 500:
+                return False
+        except Exception:
+            return False
+    svcs = cfg.get("services") or []
+    if svcs:
+        rc, out = _cmd(["systemctl", "is-active"] + list(svcs), timeout=20)
+        if rc != 0 or "inactive" in out or "failed" in out:
+            return False
+    return True
+
+
+def _recover_dead_worker(st, cfg):
+    """旧版 worker 随面板重启被杀后的兜底。
+
+    只有已经进入 restart/health 阶段、当前 HEAD 已匹配 to_sha、且健康检查通过，
+    才视为更新实际完成并自动确认成功；否则返回是否仍在重启宽限期内，宽限期内不写失败。
+    """
+    if str(st.get("phase") or "") not in ("restart", "health"):
+        return "", False
+    to_sha = str(st.get("to_sha") or "").strip()
+    if len(to_sha) < 7:
+        return "", False
+    repo = cfg.get("repo_dir") or BASE
+    rc, out = _git(repo, "rev-parse", "HEAD", timeout=15)
+    head = (out or "").strip().splitlines()[-1] if (out or "").strip() else ""
+    if rc != 0 or not head.startswith(to_sha):
+        return "", False
+    if _quick_health(cfg):
+        return ("更新成功（重启后自动回读确认：目标 %s 已在位，服务健康；"
+                "原 worker 已随面板重启退出）" % to_sha[:12]), False
+    try:
+        age = time.time() - os.path.getmtime(STATE_FILE)
+    except Exception:
+        age = 10 ** 9
+    return "", age <= RECOVER_GRACE_SEC
+
+
 def status(user=None, admin_user=""):
     cfg = _cfg()
     st = _state()
     if st.get("running") and st.get("pid") and not _alive(st["pid"]):
-        st["running"] = False
-        st["phase"] = "failed"
-        st["last_detail"] = "更新进程意外退出，请查看日志并人工确认"
-        _write(STATE_FILE, st)
+        recovered, waiting = _recover_dead_worker(st, cfg)
+        if recovered:
+            st.update(running=False, pid=0, phase="success", last_ok=True,
+                      ended_at=_now(), last_detail=recovered)
+            _write(STATE_FILE, st)
+            _log("health", recovered)
+        elif not waiting:
+            st["running"] = False
+            st["phase"] = "failed"
+            st["last_detail"] = "更新进程意外退出，请查看日志并人工确认"
+            _write(STATE_FILE, st)
     head, dirty = "", False
     version, release_notes = _release()
     repo = cfg.get("repo_dir") or BASE
@@ -301,14 +357,44 @@ def recent(since=0, user=None, admin_user=""):
     return {"items": _logs(since), "status": status(user, admin_user)}
 
 
+def _spawn_systemd_argv(srun, jid, err_path):
+    """systemd-run 独立 transient unit：与 kefu-panel 不在同一 cgroup，重启面板不会带走 worker。"""
+    unit = "kefu-update-%s" % jid.replace("_", "-")
+    return [
+        srun, "--unit=" + unit, "--collect", "--quiet", "--service-type=exec",
+        "--property=StandardOutput=append:" + err_path,
+        "--property=StandardError=append:" + err_path,
+        "--property=WorkingDirectory=" + BASE,
+        "--", sys.executable, os.path.join(BASE, "panel_update.py"),
+        "--worker", jid,
+    ]
+
+
 def _spawn(job):
     os.makedirs(ST, exist_ok=True)
     jid = "%d_%d" % (int(time.time()), os.getpid() % 10000)
     job["id"] = jid
-    _write(os.path.join(ST, JOB_PREFIX + jid + ".json"), job)
+    job_path = os.path.join(ST, JOB_PREFIX + jid + ".json")
+    _write(job_path, job)
+    err_path = os.path.join(ST, "system_update_worker.err")
     try:
-        # worker 崩溃也要有痕迹：stderr/stdout 落到 state 文件，不进面板日志
-        errf = open(os.path.join(ST, "system_update_worker.err"), "a", encoding="utf-8")
+        # worker 崩溃也要有痕迹：stdout/stderr 追加到 state 文件，不进面板日志
+        with open(err_path, "a", encoding="utf-8"):
+            pass
+        if (WORKER_MODE or "auto").lower() != "direct":
+            srun = shutil.which("systemd-run")
+            if not srun:
+                raise RuntimeError("未找到 systemd-run，拒绝回退到会随面板重启被 systemd 连带终止的旧启动方式")
+            argv = _spawn_systemd_argv(srun, jid, err_path)
+            r = subprocess.run(argv, cwd=BASE, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=30)
+            if r.returncode != 0:
+                out = (r.stdout or b"").decode("utf-8", "ignore").strip()
+                raise RuntimeError("systemd-run 启动失败 rc=%s：%s" % (r.returncode, out[:200]))
+            return True, "kefu-update-" + jid.replace("_", "-")
+        # 仅本地/非 systemd 测试显式设置 KEFU_UPDATE_WORKER_MODE=direct；线上不走这里
+        errf = open(err_path, "a", encoding="utf-8")
         p = subprocess.Popen(
             [sys.executable, os.path.join(BASE, "panel_update.py"), "--worker", jid],
             cwd=BASE, stdin=subprocess.DEVNULL, stdout=errf,
@@ -316,6 +402,10 @@ def _spawn(job):
         errf.close()
         return True, str(p.pid)
     except Exception as e:
+        try:
+            os.remove(job_path)
+        except Exception:
+            pass
         return False, str(e)
 
 
