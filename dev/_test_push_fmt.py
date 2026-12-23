@@ -44,6 +44,7 @@ def main():
     ck("短码足够短", 4 <= len(code) <= 16)
     ck("解析回原链", push_fmt.resolve(code) == long_url)
     ck("非法短码拒绝", push_fmt.resolve("../etc/passwd") == "")
+    ck("默认 TTL 为 30 分钟", 1750 <= push_fmt.TTL_SEC == 1800)
 
     with io.open(push_fmt.MAP_FILE, encoding="utf-8") as f:
         data = json.load(f)
@@ -56,6 +57,28 @@ def main():
     ck("签发走 magic_link 并转短链", magic_short.startswith("https://kf.monshop.cn/s/"))
     ck("签发短链可解析", "TOKEN_10826_panel" in
        push_fmt.resolve(magic_short.rsplit("/", 1)[-1]))
+
+    class FakeMagicMobile:
+        def base_url(self):
+            return "https://kf.monshop.cn/m/"
+
+        def link(self, user, evt=""):
+            return "https://kf.monshop.cn/m/?magic=TOKEN_%s_%s_abcdefghijklmnop" % (user, evt)
+
+    saved_magic = push_fmt.magic_link
+    push_fmt.magic_link = FakeMagicMobile()
+    try:
+        mobile_short = push_fmt.magic_short("10826")
+        ck("手机端 /m/ 基准生成 /m/s/ 短链",
+           mobile_short.startswith("https://kf.monshop.cn/m/s/"))
+        mcode = mobile_short.rsplit("/", 1)[-1]
+        ck("手机端短链解析回 /m/?magic=",
+           push_fmt.resolve(mcode).startswith("https://kf.monshop.cn/m/?magic=TOKEN_10826"))
+        static_short = push_fmt.make("https://m.taojing.xyz/kefukss/kefu/pc")
+        ck("静态 URL 也能登记为短链",
+           static_short.startswith("https://kf.monshop.cn/m/s/"))
+    finally:
+        push_fmt.magic_link = saved_magic
 
     print("== 正文排版 ==")
     ev = {"level": "L2", "uid": "10826",

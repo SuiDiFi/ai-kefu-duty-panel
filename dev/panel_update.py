@@ -34,13 +34,20 @@ LOG_MAX = 500
 PHASES = ("idle", "precheck", "backup", "pull", "verify", "restart",
           "health", "success", "rollback", "rolled_back", "failed")
 
+DEFAULT_SERVICES = [
+    "kefu-panel.service",
+    "kefu-ai.service",
+    "kefu-watch.service",
+    "kefu-clawbot.service",
+    "kefu-mobile.service",
+]
 DEFAULT_CFG = {
     "enabled": True,
     "system": "kefu_panel",
     "repo_dir": BASE,
     "branch": "main",
     "remote": "origin",
-    "services": ["kefu-panel.service"],
+    "services": list(DEFAULT_SERVICES),
     "health_url": "http://127.0.0.1:8899/api/session",
     "allowed_users": [],          # 空 = 所有已登录管理员（面板只有一个管理员账号）
     "alert_webhook": "",          # 可选：失败/回滚失败时 POST JSON，不放任何密钥
@@ -439,7 +446,7 @@ def _restart(cfg):
     if svcs == []:          # 显式空列表 = 纯代码更新，不重启（测试/特殊部署用）
         _log("restart", "配置跳过服务重启")
         return
-    svcs = svcs or ["kefu-panel.service"]
+    svcs = svcs or list(DEFAULT_SERVICES)
     _log("restart", "重启服务：" + " ".join(svcs))
     rc, out = _cmd(["systemctl", "restart"] + list(svcs), timeout=180)
     if rc != 0:

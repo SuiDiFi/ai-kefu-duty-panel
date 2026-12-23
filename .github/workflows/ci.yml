@@ -40,3 +40,5 @@ jobs:
           python dev/_test_panel_update.py
           python dev/_test_panel_hq.py
           python dev/_test_panel_monitor.py
+          python dev/_test_sync_flat.py
+          python dev/_test_push_fmt.py
