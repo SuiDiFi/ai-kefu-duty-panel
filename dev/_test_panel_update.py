@@ -18,6 +18,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import panel_update as U
 
+for _svc in ("kefu-panel.service", "kefu-ai.service", "kefu-watch.service",
+             "kefu-clawbot.service", "kefu-mobile.service"):
+    assert _svc in U.DEFAULT_SERVICES, (_svc, U.DEFAULT_SERVICES)
+
 TMP = tempfile.mkdtemp(prefix="kf_upd_test_")
 REPO = os.path.join(TMP, "repo")
 ORIGIN = os.path.join(TMP, "origin.git")

@@ -22,6 +22,7 @@ API：
   POST /api/login {user,pass}          -> {ok,user} + Set-Cookie kf_msid
   POST /api/logout
   GET  /?magic=<token>                 -> 验签通过 302 / + Set-Cookie（失败回落 /login）
+  GET  /m/s/<code>                     -> 短链解析 302 到原 ?magic= 直链（无效/过期 404）
   GET  /api/bootstrap                  -> 一次拉全（needs/sessions/acts/demands/hist/
                                           services/hb/paused/stats/me）
   GET  /api/conv?uid=                  -> 完整对话流（MySQL，from=user/kefu）
@@ -77,6 +78,11 @@ try:
     import magic_link            # noqa: E402  免密直链验签/签发
 except Exception:
     magic_link = None
+
+try:
+    import push_fmt              # noqa: E402  微信免密直链短链解析
+except Exception:
+    push_fmt = None
 
 # 手机指挥台功能对齐（2026-10-20）：与面板同源的**只读**采集。
 # 面板能看未结投诉 / 悬空款，手机以前完全看不到——老板在外面就漏了这两类事。
@@ -1114,6 +1120,19 @@ class Handler(BaseHTTPRequestHandler):
                     return
             except Exception:
                 pass  # 失败静默走登录页，不泄露原因
+
+        # 短链：微信推送里的 /m/s/<code> 入口，解析后 302 到原 ?magic= 直链
+        if p.startswith("/s/"):
+            _dest = push_fmt.resolve(p[3:].strip("/")) if push_fmt is not None else ""
+            if _dest:
+                self.send_response(302)
+                self.send_header("Location", _dest)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self._send(404, "链接已失效，请重新获取免密直链",
+                              ctype="text/plain; charset=utf-8")
 
         if p.startswith("/static/"):
             return self._static(p)

@@ -33,6 +33,9 @@ def _should_sync(rel):
     rel = rel.replace("\\", "/")
     if rel.startswith("_deploy/ai/"):
         return False                     # AI 模块由独立部署管理，仓库副本可能滞后，绝不覆盖
+    if rel.startswith("_deploy/"):
+        # _deploy/ 下的一层运行脚本按白名单同步（如 kefu_watch.py / kefu_clawbot_daemon.py）
+        return rel.count("/") == 1 and rel.endswith(".py")
     if rel.startswith("static/"):
         return rel.endswith(".css")
     if rel.startswith("mobile/"):

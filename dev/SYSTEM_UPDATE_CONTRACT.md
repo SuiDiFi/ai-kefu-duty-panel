@@ -85,7 +85,13 @@
   "repo_dir": "/root/kefu_ops",
   "branch": "master",
   "remote": "origin",
-  "services": ["kefu-panel.service"],
+  "services": [
+    "kefu-panel.service",
+    "kefu-ai.service",
+    "kefu-watch.service",
+    "kefu-clawbot.service",
+    "kefu-mobile.service"
+  ],
   "health_url": "http://127.0.0.1:8899/api/session",
   "allowed_users": [],
   "alert_webhook": "",
