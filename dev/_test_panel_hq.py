@@ -36,6 +36,10 @@ def run():
         sys.modules.pop("panel_hq", None)
         phq = importlib.import_module("panel_hq")
 
+        # unique agent read-only token file
+        with open(os.path.join(mod.ST, "queue_agent_token"), "w", encoding="utf-8") as f:
+            f.write("agent-token-test\n")
+
         # seed legacy record (missing new fields) + silence/auto markers
         media_path = "/uploads/kefu/user/123456/20261222/a1b2c3d4e5f6.png"
         mod.kw.save_json(mod.HUMAN_Q, {"1001": {
@@ -60,6 +64,7 @@ def run():
         # legacy fields preserved
         assert item.get("created_at") == "2026-12-22 09:00:00"
         assert item.get("updated_at") == "2026-12-22 09:00:00"
+        assert item.get("owner_role") == "客服售后"
         # list response must be de-identified (phone + hyphenated card code)
         dumped_list = json.dumps(r, ensure_ascii=False)
         assert "13800138000" not in dumped_list and "ABCD-EFGH" not in dumped_list
@@ -75,6 +80,36 @@ def run():
         assert item["card"]["suggestion"] == "请重新下载"
         assert item["card"]["ok"] is True
 
+        # agent token + strict-whitelist read-only feed
+        assert phq.agent_token_ok("agent-token-test") is True
+        assert phq.agent_token_ok("wrong-token") is False
+        assert phq.agent_token_ok("") is False
+        af = phq.list_agent_tasks()
+        assert af["ok"] is True and af["total"] == 1, af
+        ai = af["items"][0]
+        expected_fields = {
+            "uid", "owner_role", "status", "assignee", "kind", "source",
+            "reason_masked", "last_msg_masked", "owner_summary_masked",
+            "problem_type_masked", "route", "risk", "needs_owner_decision",
+            "wait_min", "created_at", "updated_at", "claimed_at",
+            "first_due_at", "escalate_at", "escalate_level", "lock_ver",
+        }
+        assert set(ai.keys()) == expected_fields, sorted(ai.keys())
+        assert ai["uid"] == "1001" and ai["owner_role"] == "客服售后"
+        assert ai["status"] == "unclaimed" and ai["assignee"] == ""
+        assert ai["kind"] == "refund" and ai["lock_ver"] == 0
+        assert ai["problem_type_masked"] == "download"
+        assert ai["route"] == "self_service"
+        assert ai["needs_owner_decision"] is False
+        assert not any(k in ai for k in ("card", "media", "vision", "first_msg", "suggestion"))
+        dumped_af = json.dumps(af, ensure_ascii=False)
+        assert "13800138000" not in dumped_af and "ABCD-EFGH" not in dumped_af
+        assert "138-0013-8000" not in dumped_af and "SO123456789012345" not in dumped_af
+        assert media_path not in dumped_af
+        assert "请重新下载" not in dumped_af
+        assert phq.list_agent_tasks(status="claimed")["total"] == 0
+        assert phq.list_agent_tasks(status="not-a-status")["total"] == 0
+
         # missing lock_ver must NOT allow claim (review finding)
         missing = phq.claim("1001", actor="op2")
         assert missing.get("conflict") is True and "lock_ver required" in str(missing.get("error"))
@@ -83,9 +118,10 @@ def run():
         bad = phq.claim("1001", actor="op2", lock_ver=999)
         assert bad.get("conflict") is True
 
-        # valid claim (assignee comes from trusted actor, not request body)
+        # claim sets status; agent feed can filter claimed items too
         c = phq.claim("1001", actor="op1", lock_ver=0)
         assert c["ok"] and c["item"]["status"] == "claimed" and c["item"]["assignee"] == "op1"
+        assert phq.list_agent_tasks(status="claimed")["total"] == 1
         ver = c["item"]["lock_ver"]
         assert ver == 1
         # persisted queue must not keep raw sensitive legacy fields after mutation
@@ -285,6 +321,15 @@ def run():
         miss = phq.resolve("3003", actor="op1", note="x", outcome="resolved")
         assert miss.get("conflict") is True
 
+        # rotation helper writes a new token, returns path only, invalidates old token
+        assert phq.agent_token_ok("agent-token-test") is True
+        pth = phq.generate_agent_token()
+        assert pth == phq.AGENT_TOKEN_FILE and os.path.exists(pth), pth
+        assert phq.agent_token_ok("agent-token-test") is False
+        newtok = phq._load_agent_token()
+        assert newtok and phq.agent_token_ok(newtok) is True
+        assert "agent-token-test" not in newtok
+
         print("PANEL_HQ_OK")
     finally:
         shutil.rmtree(td, ignore_errors=True)
@@ -295,6 +340,7 @@ def run():
 def test_http_routes():
     """HTTP smoke test: real Handler routes /api/hq/*, trusted actor, de-identified responses, ops gate."""
     import time as _time
+    import urllib.error
     import urllib.request
 
     td = tempfile.mkdtemp(prefix="phq_http_")
@@ -437,7 +483,14 @@ def test_http_routes():
         for n in ('panel_update', 'panel_ai_cmd', 'panel_clawbot', 'panel_mall_refund', 'push_fmt'):
             sys.modules[n] = make_module(n)
 
-        KW.save_json(base.HUMAN_Q, {"1001": {"uid": "1001", "reason": "r", "at": "2026-12-22 09:00:00", "ts": 1}})
+        KW.save_json(base.HUMAN_Q, {"1001": {
+            "uid": "1001", "reason": "r", "last_msg": "phone 13800138000 card ABCD-EFGH",
+            "at": "2026-12-22 09:00:00", "ts": 1,
+            "media": "/uploads/kefu/user/1001/secret.png",
+            "card": {"ok": True, "route": "self_service",
+                     "problem": {"type": "download"}, "suggestion": "请重新下载"}}})
+        with open(os.path.join(base.ST, "queue_agent_token"), "w", encoding="utf-8") as f:
+            f.write("agent-token-test\n")
         kp = importlib.import_module('kefu_panel_v5')
 
         # trusted login session + ops gate for this local handler test
@@ -460,6 +513,59 @@ def test_http_routes():
                     headers={'Content-Type': 'application/json'})
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     return json.loads(resp.read().decode('utf-8'))
+
+            def req(method, path, payload=None, headers=None):
+                data = json.dumps(payload).encode('utf-8') if payload is not None else None
+                hdr = {'Content-Type': 'application/json'}
+                hdr.update(headers or {})
+                req0 = urllib.request.Request(
+                    f'http://127.0.0.1:{port}{path}', data=data, headers=hdr, method=method)
+                try:
+                    with urllib.request.urlopen(req0, timeout=5) as resp:
+                        raw = resp.read().decode('utf-8', 'ignore')
+                        try:
+                            return resp.status, json.loads(raw)
+                        except Exception:
+                            return resp.status, raw
+                except urllib.error.HTTPError as e:
+                    raw = e.read().decode('utf-8', 'ignore')
+                    try:
+                        return e.code, json.loads(raw)
+                    except Exception:
+                        return e.code, raw
+
+            # 0) agent read-only feed: dedicated token only; never panel auth
+            st, body = req('GET', '/api/hq/agent/tasks')
+            assert st == 401, (st, body)
+            st, body = req('GET', '/api/hq/agent/tasks', headers={'Authorization': 'Bearer wrong'})
+            assert st == 401, (st, body)
+            st, body = req('GET', '/api/hq/agent/tasks', headers={'Authorization': 'Basic YWRtaW46eA=='})
+            assert st == 401, (st, body)
+            st, body = req('GET', '/api/hq/agent/tasks', headers={'Authorization': 'Bearer agent-token-test'})
+            assert st == 200 and body.get('ok') is True, (st, body)
+            assert body['total'] == 1 and body['items'][0]['uid'] == '1001', body
+            item0 = body['items'][0]
+            assert item0['owner_role'] == '客服售后' and item0['status'] == 'unclaimed', item0
+            assert not any(k in item0 for k in ('media', 'card', 'vision', 'first_msg', 'suggestion')), item0
+            dump0 = json.dumps(body, ensure_ascii=False)
+            assert '13800138000' not in dump0 and 'ABCD-EFGH' not in dump0, dump0
+            assert '请重新下载' not in dump0 and 'secret.png' not in dump0, dump0
+            st, body = req('GET', '/api/hq/agent/tasks', headers={'X-Kefu-Agent-Token': 'agent-token-test'})
+            assert st == 200 and body.get('ok') is True, (st, body)
+            # agent token cannot reach existing panel/queue routes
+            saved_sess_user = kp.sess_user
+            kp.sess_user = lambda tok='': ''
+            try:
+                st, _ = req('GET', '/api/hq/queue', headers={'Authorization': 'Bearer agent-token-test'})
+                assert st == 401, st
+                st, _ = req('GET', '/api/overview', headers={'Authorization': 'Bearer agent-token-test'})
+                assert st == 401, st
+                # agent route still works with its own token when no panel session exists
+                st, body = req('GET', '/api/hq/agent/tasks',
+                               headers={'Authorization': 'Bearer agent-token-test'})
+                assert st == 200 and body.get('ok') is True, (st, body)
+            finally:
+                kp.sess_user = saved_sess_user
 
             # 1) claim uses trusted session user, ignores body assignee
             r1 = post('/api/hq/claim', {"uid": "1001", "lock_ver": 0, "assignee": "hacker"})
@@ -498,6 +604,90 @@ def test_http_routes():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def test_hq_put_owner_fields():
+    """kefu_ai.hq_put writes queue ownership/SLA defaults, preserves claimed state."""
+    import copy
+    import types
+
+    td = tempfile.mkdtemp(prefix="phq_put_")
+    state = {}
+    names = ["kefu_watch", "kefu_ai", "ai", "ai.engine", "ai.aftersale",
+             "ai.datatools", "ai.deepseek"]
+    saved = {}
+    for n in names:
+        saved[n] = sys.modules.pop(n, None)
+    try:
+        kw = types.ModuleType("kefu_watch")
+        kw.BASE = td
+        kw.ST_DIR = os.path.join(td, "state")
+        os.makedirs(kw.ST_DIR, exist_ok=True)
+        kw.PAUSE_FILE = os.path.join(kw.ST_DIR, "pause")
+        kw.now_str = lambda: "2026-12-25 10:00:00"
+        kw.load_json = lambda path, default=None: copy.deepcopy(state.get(path, default))
+        kw.save_json = lambda path, data: state.__setitem__(path, copy.deepcopy(data))
+        sys.modules["kefu_watch"] = kw
+
+        ai = types.ModuleType("ai")
+        ai.__path__ = []
+        eng = types.ModuleType("ai.engine")
+        eng.VISION_PREFIX = "[图片内容] "
+        eng.TRANSFER_REPLY = "这个我帮你找专人处理下 稍等一下"
+        af = types.ModuleType("ai.aftersale")
+        dt = types.ModuleType("ai.datatools")
+        ds = types.ModuleType("ai.deepseek")
+        ds.DeepSeek = object
+        ai.engine = eng
+        ai.aftersale = af
+        ai.datatools = dt
+        sys.modules["ai"] = ai
+        sys.modules["ai.engine"] = eng
+        sys.modules["ai.aftersale"] = af
+        sys.modules["ai.datatools"] = dt
+        sys.modules["ai.deepseek"] = ds
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        sys.modules.pop("kefu_ai", None)
+        ka = importlib.import_module("kefu_ai")
+
+        ka.hq_put("5001", "transfer", "测试原因",
+                  "客户消息 phone 13800138000 card ABCD-EFGH", 123)
+        e = ka.hq_all()["5001"]
+        assert e["owner_role"] == "客服售后", e
+        assert e["status"] == "unclaimed" and e["assignee"] == "", e
+        assert e["source"] == "ai_transfer" and e["risk"] == "normal", e
+        assert e["needs_owner_decision"] is False, e
+        assert e["lock_ver"] == 0 and e["escalate_level"] == 0, e
+        assert e["created_at"] == "2026-12-25 10:00:00", e
+        assert e["updated_at"] == "2026-12-25 10:00:00", e
+        assert e["last_customer_msg_at"] == "2026-12-25 10:00:00", e
+        assert e["first_due_at"] and e["escalate_at"], e
+        assert "13800138000" not in str(e.get("last_msg") or ""), e
+
+        ka.hq_put("5001", "ticket", "工单", "x", 124, source="ticket")
+        e2 = ka.hq_all()["5001"]
+        assert e2["kind"] == "ticket" and e2["source"] == "ticket", e2
+        assert e2["owner_role"] == "客服售后", e2
+
+        state[ka.HUMAN_Q] = {"5002": {
+            "uid": "5002", "reason": "x", "at": "2026-12-01 00:00:00",
+            "ts": 1.0, "status": "claimed", "assignee": "op1"}}
+        ka.hq_put("5002", "takeover", "r", "m", 125)
+        e3 = ka.hq_all()["5002"]
+        assert e3["status"] == "claimed" and e3["assignee"] == "op1", e3
+        assert e3["owner_role"] == "客服售后" and e3["source"] == "takeover", e3
+        assert e3.get("first_due_at") and e3.get("escalate_at"), e3
+        print("PANEL_HQ_PUT_OK")
+    finally:
+        for n in names:
+            sys.modules.pop(n, None)
+        for n, old in saved.items():
+            if old is not None:
+                sys.modules[n] = old
+        shutil.rmtree(td, ignore_errors=True)
+
+
 if __name__ == "__main__":
     run()
     test_http_routes()
+    test_hq_put_owner_fields()

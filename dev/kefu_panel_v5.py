@@ -1316,6 +1316,12 @@ class H(BaseHTTPRequestHandler):
                 return kv[1].strip()
         return ""
 
+    def _agent_token(self):
+        h = (self.headers.get("Authorization") or "").strip()
+        if h.lower().startswith("bearer "):
+            return h[7:].strip()
+        return (self.headers.get("X-Kefu-Agent-Token") or "").strip()
+
     def _auth_ok(self, page=False):
         if sess_user(self._cookie("kf_sid")):
             return True
@@ -1359,6 +1365,19 @@ class H(BaseHTTPRequestHandler):
 
     def _guard(self):
         pth = urlparse(self.path).path
+        if pth.startswith("/api/hq/agent/"):
+            # Agent routes have their own read-only/restricted token and never
+            # accept panel cookies or panel Basic credentials.
+            try:
+                import panel_hq as _phq_agent
+                if _phq_agent.agent_token_ok(self._agent_token()):
+                    return True
+            except Exception:
+                pass
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
         if self._auth_ok(page=not pth.startswith("/api/")):
             return True
         # 页面一律 302 到自定义登录页，绝不给浏览器回 401+WWW-Authenticate，
@@ -1557,6 +1576,15 @@ class H(BaseHTTPRequestHandler):
                 d = 7
             return self._send(200, {"rows": pv_stats(max(1, min(d, 30))),
                                     "days": max(1, min(d, 30))})
+        if p == "/api/hq/agent/tasks":
+            try:
+                import panel_hq as phq
+                return self._send(200, phq.list_agent_tasks(
+                    status=(q.get("status") or [""])[0],
+                    assignee=(q.get("assignee") or [""])[0],
+                    limit=(q.get("limit") or [100])[0]))
+            except Exception as e:
+                return self._send(200, {"ok": False, "items": [], "error": str(e)[:160]})
         if p == "/api/hq/queue":
             try:
                 import panel_hq as phq

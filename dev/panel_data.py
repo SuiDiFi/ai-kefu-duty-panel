@@ -248,6 +248,10 @@ def overview():
                       "tier": int(e.get("tier", 0)), "replies": int(e.get("replies", 0)),
                       "closable": True, "media": e.get("media", ""),
                       "vision": e.get("vision", ""),
+                      "owner_role": e.get("owner_role") or "客服售后",
+                      "status": e.get("status") or "unclaimed",
+                      "assignee": e.get("assignee") or "",
+                      "first_due_at": e.get("first_due_at") or "",
                       # AI 自动接管标记：转人工无人接手 / 人工空闲太久 -> AI 已接回会话。
                       # 条目不消失（待办仍要人工看），只是标出"这会儿是 AI 在回"。
                       "auto": ({"kind": _au.get("kind", ""), "at": _au.get("at", ""),
