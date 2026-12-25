@@ -10,6 +10,7 @@ def run():
         mod.HUMAN_Q = os.path.join(mod.ST, "human_queue.json")
         mod.AI_SILENCE = os.path.join(mod.ST, "ai_transfer.json")
         mod.AI_AUTO = os.path.join(mod.ST, "ai_auto.json")
+        mod.AI_RELEASE = os.path.join(mod.ST, "ai_release.json")
         mod.HQ_HIST = os.path.join(mod.ST, "hq_history.json")
         os.makedirs(mod.ST, exist_ok=True)
 
@@ -330,6 +331,75 @@ def run():
         assert newtok and phq.agent_token_ok(newtok) is True
         assert "agent-token-test" not in newtok
 
+        # PR-2: agent claim/progress, side-file cleanup, message-id helper
+        mod.kw.save_json(mod.AI_AUTO, {"9101": {"kind": "no-takeover"}})
+        mod.kw.save_json(mod.AI_RELEASE, {"9101": {"floor_id": 1}})
+        mod.kw.save_json(mod.HUMAN_Q, {"9101": {
+            "uid": "9101", "reason": "old reason", "last_msg": "m", "at": "2026-12-22 09:00:00",
+            "ts": 10, "status": "unclaimed", "assignee": "", "lock_ver": 0,
+            "first_due_at": "2026-12-22 09:10:00", "escalate_at": "2026-12-22 09:30:00",
+            "risk": "normal", "needs_owner_decision": False}})
+        assert phq.agent_claim("9101", lock_ver=0)["ok"] is True
+        ca = phq.list_queue()["items"][0]
+        assert ca["status"] == "claimed" and ca["assignee"] == "客服售后" and ca["lock_ver"] == 1
+        assert "9101" not in mod.kw.load_json(mod.AI_AUTO, {})
+        assert "9101" not in mod.kw.load_json(mod.AI_RELEASE, {})
+        # idempotent same-agent claim; stale lock conflicts
+        idem = phq.agent_claim("9101", lock_ver=1)
+        assert idem["ok"] and idem.get("idempotent") is True and idem["item"]["lock_ver"] == 1
+        assert phq.agent_claim("9101", lock_ver=0).get("conflict") is True
+        assert phq.agent_claim("9101", lock_ver=None).get("conflict") is True
+
+        pg = phq.agent_progress("9101", lock_ver=1, status="waiting_owner",
+                                note="phone 13800138000 order SO123456789012345",
+                                owner_summary="customer 13800138000 wants refund",
+                                needs_owner_decision=True, risk="money")
+        assert pg["ok"] and pg["item"]["status"] == "waiting_owner"
+        assert pg["item"]["assignee"] == "客服售后" and pg["item"]["risk"] == "money"
+        assert pg["item"]["needs_owner_decision"] is True and pg["item"]["lock_ver"] == 2
+        dumped_pg = json.dumps(pg, ensure_ascii=False)
+        assert "13800138000" not in dumped_pg and "SO123456789012345" not in dumped_pg
+        assert phq.agent_progress("9101", lock_ver=2, status="claimed").get("conflict") is True
+        assert phq.agent_progress("9101", lock_ver=2, status="resolved")["ok"] is False
+        assert phq.agent_progress("9101", lock_ver=2, status="waiting_owner", risk="bogus")["ok"] is False
+        pg2 = phq.agent_progress("9101", lock_ver=2, note="followup")
+        assert pg2["ok"] and pg2["item"]["status"] == "waiting_owner", pg2
+        assert pg2["item"]["needs_owner_decision"] is True and pg2["item"]["lock_ver"] == 3, pg2
+        # progress requires the assigned agent and lock; another actor's item is rejected
+        mod.kw.save_json(mod.HUMAN_Q, {"9102": {
+            "uid": "9102", "reason": "r", "at": "2026-12-22 09:00:00", "ts": 11,
+            "status": "claimed", "assignee": "op1", "lock_ver": 5}})
+        assert phq.agent_progress("9102", lock_ver=5, status="claimed")["ok"] is False
+        # BOT reply id helper writes ai_sent_ids (PR-3 send path will call it)
+        assert phq.record_agent_reply("9101", log_id=9999) is True
+        assert "9999" in (mod.kw.load_json(phq.AI_SENT_FILE, {"ids": []}).get("ids") or [])
+        assert phq.record_agent_reply("9101", log_id=9999) is True
+        assert (mod.kw.load_json(phq.AI_SENT_FILE, {"ids": []}).get("ids") or []).count("9999") == 1
+
+        # audit failure on agent claim must roll queue + AI side files back
+        mod.kw.save_json(mod.AI_AUTO, {"9103": {"kind": "no-takeover"}})
+        mod.kw.save_json(mod.AI_RELEASE, {"9103": {"floor_id": 1}})
+        mod.kw.save_json(mod.HUMAN_Q, {"9103": {
+            "uid": "9103", "reason": "r", "at": "2026-12-22 09:00:00", "ts": 12,
+            "status": "unclaimed", "assignee": "", "lock_ver": 0}})
+        old_append_agent = phq._append_audit
+        def boom_agent(_event):
+            raise IOError("audit disk full")
+        phq._append_audit = boom_agent
+        try:
+            err = None
+            try:
+                phq.agent_claim("9103", lock_ver=0)
+            except Exception as e:
+                err = e
+            assert err is not None
+            q3 = mod.kw.load_json(mod.HUMAN_Q, {})["9103"]
+            assert q3.get("status") == "unclaimed" and int(q3.get("lock_ver") or 0) == 0
+            assert "9103" in mod.kw.load_json(mod.AI_AUTO, {})
+            assert "9103" in mod.kw.load_json(mod.AI_RELEASE, {})
+        finally:
+            phq._append_audit = old_append_agent
+
         print("PANEL_HQ_OK")
     finally:
         shutil.rmtree(td, ignore_errors=True)
@@ -378,6 +448,7 @@ def test_http_routes():
         base.HUMAN_Q = os.path.join(base.ST, "human_queue.json")
         base.AI_SILENCE = os.path.join(base.ST, "ai_transfer.json")
         base.AI_AUTO = os.path.join(base.ST, "ai_auto.json")
+        base.AI_RELEASE = os.path.join(base.ST, "ai_release.json")
         base.HQ_HIST = os.path.join(base.ST, "hq_history.json")
         base.HQ_HIST_MAX = 300
         base.AUDIT_DIR = os.path.join(base.ST, "audit")
@@ -560,12 +631,50 @@ def test_http_routes():
                 assert st == 401, st
                 st, _ = req('GET', '/api/overview', headers={'Authorization': 'Bearer agent-token-test'})
                 assert st == 401, st
+                st, _ = req('POST', '/api/hq/claim', payload={'uid': '1001', 'lock_ver': 0},
+                            headers={'Authorization': 'Bearer agent-token-test'})
+                assert st == 401, st
                 # agent route still works with its own token when no panel session exists
                 st, body = req('GET', '/api/hq/agent/tasks',
                                headers={'Authorization': 'Bearer agent-token-test'})
                 assert st == 200 and body.get('ok') is True, (st, body)
             finally:
                 kp.sess_user = saved_sess_user
+
+            # 0b) agent write APIs: fixed actor, lock_ver, progress, redaction
+            qseed = KW.load_json(base.HUMAN_Q, {}) or {}
+            qseed["9201"] = {"uid": "9201", "reason": "r2", "last_msg": "m",
+                             "at": "2026-12-22 09:00:00", "ts": 1, "status": "unclaimed",
+                             "assignee": "", "lock_ver": 0, "risk": "normal",
+                             "needs_owner_decision": False}
+            KW.save_json(base.HUMAN_Q, qseed)
+            st, body = req('POST', '/api/hq/agent/claim',
+                           payload={'uid': '9201', 'lock_ver': 0, 'assignee': 'hacker'},
+                           headers={'Authorization': 'Bearer agent-token-test'})
+            assert st == 200 and body.get('ok') is True, (st, body)
+            assert body['item']['assignee'] == '客服售后' and body['item']['status'] == 'claimed', body
+            assert body['item']['lock_ver'] == 1, body
+            st, body = req('POST', '/api/hq/agent/progress',
+                           payload={'uid': '9201', 'lock_ver': 1, 'status': 'waiting_owner',
+                                    'note': 'phone 13800138000 order SO123456789012345',
+                                    'owner_summary': 'phone 13800138000 wants refund',
+                                    'needs_owner_decision': True, 'risk': 'money'},
+                           headers={'X-Kefu-Agent-Token': 'agent-token-test'})
+            assert st == 200 and body.get('ok') is True, (st, body)
+            assert body['item']['status'] == 'waiting_owner' and body['item']['risk'] == 'money', body
+            assert body['item']['lock_ver'] == 2, body
+            dump_pg = json.dumps(body, ensure_ascii=False)
+            assert '13800138000' not in dump_pg and 'SO123456789012345' not in dump_pg, dump_pg
+            st, body = req('POST', '/api/hq/agent/claim',
+                           payload={'uid': '9201', 'lock_ver': 0},
+                           headers={'Authorization': 'Bearer agent-token-test'})
+            assert st == 200 and body.get('conflict') is True, (st, body)
+            st, body = req('POST', '/api/hq/agent/progress',
+                           payload={'uid': '9201', 'lock_ver': 2, 'status': 'claimed'},
+                           headers={'Authorization': 'Bearer agent-token-test'})
+            assert st == 200 and body.get('ok') is False and body.get('conflict') is True, (st, body)
+            st, _ = req('POST', '/api/hq/agent/claim', payload={'uid': '9201', 'lock_ver': 2})
+            assert st == 401, st
 
             # 1) claim uses trusted session user, ignores body assignee
             r1 = post('/api/hq/claim', {"uid": "1001", "lock_ver": 0, "assignee": "hacker"})
@@ -677,7 +786,133 @@ def test_hq_put_owner_fields():
         assert e3["status"] == "claimed" and e3["assignee"] == "op1", e3
         assert e3["owner_role"] == "客服售后" and e3["source"] == "takeover", e3
         assert e3.get("first_due_at") and e3.get("escalate_at"), e3
+
+        # PR-2: open queue holds AI even when stale AI_RELEASE exists
+        assert ka.queue_holds_ai("5002") is True
+        assert ka.ai_in_charge("5002") is False
+        state[ka.AI_RELEASE] = {"6001": {"floor_id": 10}}
+        assert ka.queue_holds_ai("6001") is False
+        assert ka.ai_in_charge("6001") is True
+        qmap = state.setdefault(ka.HUMAN_Q, {})
+        qmap["6001"] = {"uid": "6001", "status": "claimed", "assignee": "客服售后", "ts": 1.0}
+        assert ka.queue_holds_ai("6001") is True
+        assert ka.ai_in_charge("6001") is False
+        # process_one holds (returns None without touching engine/LLM) while a queue item exists
+        kw.db_query = lambda sql, db="monkm": ""
+        kw.esc = lambda s: str(s)
+        held = ka.process_one(
+            {"db": "monkm", "webhook": {}},
+            {"mode": "shadow", "aftersale_tier": "off"},
+            object(), "5002",
+            {"id": 200, "text": "客户继续追问", "msn_type": 1, "is_tourist": 0},
+            [], {"k1"}, {})
+        assert held is None
+        assert "5002" in ka.hq_all()
         print("PANEL_HQ_PUT_OK")
+    finally:
+        for n in names:
+            sys.modules.pop(n, None)
+        for n, old in saved.items():
+            if old is not None:
+                sys.modules[n] = old
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def test_queue_sla():
+    import queue_sla as S
+    now = 1_800_000_000.0
+    normal = {"ts": now - 45 * 60, "risk": "normal", "needs_owner_decision": False}
+    out = S.apply_sla(normal, now)
+    assert out["sla_class"] == "normal" and out["escalate_level"] == 1, out
+    assert out["first_due_at"] == S.fmt_ts(normal["ts"] + 10 * 60), out
+    assert out["escalate_at"] == S.fmt_ts(normal["ts"] + 2 * 3600), out
+    money = {"ts": now - 45 * 60, "risk": "money", "needs_owner_decision": False}
+    mout = S.apply_sla(money, now)
+    assert mout["sla_class"] == "money" and mout["escalate_level"] == 1, mout
+    assert mout["first_due_at"] == S.fmt_ts(money["ts"] + 5 * 60), mout
+    assert mout["escalate_at"] == S.fmt_ts(money["ts"] + 2 * 3600), mout
+    old = {"ts": now - 7 * 3600, "risk": "normal"}
+    oout = S.apply_sla(old, now)
+    assert oout["escalate_level"] == 3 and oout["escalate_at"] == "", oout
+    money_old = {"ts": now - 7 * 3600, "risk": "normal", "needs_owner_decision": True}
+    mo = S.apply_sla(money_old, now)
+    assert mo["sla_class"] == "money" and mo["escalate_level"] == 2, mo
+    assert S.stage_label(money_old, 2) == "2小时"
+    assert S.stage_label(old, 3) == "6小时"
+    legacy = {"created_at": S.fmt_ts(now - 31 * 60), "risk": "normal"}
+    assert S.escalation_level(legacy, now) == 1
+    before = {"ts": now, "risk": "normal"}
+    assert S.escalation_level(before, now) == 0
+    assert S.claim_due_ts(before) == now + 15 * 60
+    assert S.claim_due_ts({"ts": now, "risk": "money"}) == now + 10 * 60
+    print("QUEUE_SLA_OK")
+
+
+def test_duty_sla():
+    import copy
+    import time
+    import types
+    td = tempfile.mkdtemp(prefix="duty_")
+    st = os.path.join(td, "state")
+    os.makedirs(st, exist_ok=True)
+    os.makedirs(os.path.join(td, "ai", "audit"), exist_ok=True)
+    state = {}
+    kw = types.ModuleType("kefu_watch")
+    kw.BASE = td
+    kw.ST_DIR = st
+    kw.now_str = lambda: "2026-12-25 12:00:00"
+    kw.load_json = lambda p, d=None: copy.deepcopy(state.get(p, d))
+    kw.save_json = lambda p, data: state.__setitem__(p, copy.deepcopy(data))
+    kw.db_query = lambda *a, **k: ""
+    kw.load_kefu_ids = lambda *a, **k: ["k1"]
+    kw.esc = lambda s: str(s)
+    kw.push_via_serverchan_skill = lambda *a, **k: True
+    names = ["kefu_watch", "kefu_duty"]
+    saved = {n: sys.modules.pop(n, None) for n in names}
+    try:
+        sys.modules["kefu_watch"] = kw
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        kd = importlib.import_module("kefu_duty")
+        assert kd.queue_sla is not None
+        now = time.time()
+        qpath = os.path.join(st, "human_queue.json")
+        hpath = os.path.join(st, "hq_history.json")
+        state[qpath] = {
+            "d_new": {"uid": "d_new", "ts": now - 45 * 60, "at": "x",
+                      "status": "unclaimed", "assignee": "", "risk": "normal",
+                      "needs_owner_decision": False, "escalate_level": 0},
+            "d_money": {"uid": "d_money", "ts": now - 45 * 60, "at": "x",
+                        "status": "claimed", "assignee": "客服售后", "risk": "money",
+                        "needs_owner_decision": True, "escalate_level": 0},
+            "d_old": {"uid": "d_old", "ts": now - 60 * 60, "at": "x",
+                      "reason": "r", "last_msg": "m", "status": "claimed",
+                      "assignee": "客服售后", "lock_ver": 1},
+        }
+        kd.human_takeover = lambda uid, ts, kefu_ids: uid == "d_old"
+        old_argv = sys.argv
+        sys.argv = ["kefu_duty.py"]
+        try:
+            kd.main()
+        finally:
+            sys.argv = old_argv
+        q = state[qpath]
+        assert "d_old" not in q
+        assert q["d_new"]["escalate_level"] == 1, q["d_new"]
+        assert q["d_new"]["first_due_at"] == kd.queue_sla.fmt_ts(now - 45 * 60 + 10 * 60)
+        assert q["d_new"]["escalate_at"] == kd.queue_sla.fmt_ts(now - 45 * 60 + 2 * 3600)
+        assert q["d_money"]["escalate_level"] == 1, q["d_money"]
+        assert q["d_money"]["first_due_at"] == kd.queue_sla.fmt_ts(now - 45 * 60 + 5 * 60)
+        hist = state.get(hpath) or []
+        assert hist and hist[0]["uid"] == "d_old" and hist[0]["closed_by"] == "human-replied"
+        todo = state.get(os.path.join(st, "duty_todo.json")) or {}
+        by_uid = {it["uid"]: it for it in todo.get("items") or []}
+        assert by_uid["d_new"]["status"] == "unclaimed", by_uid
+        assert by_uid["d_money"]["risk"] == "money", by_uid["d_money"]
+        assert by_uid["d_money"]["assignee"] == "客服售后", by_uid["d_money"]
+        assert by_uid["d_new"]["escalate_level"] == 1, by_uid["d_new"]
+        print("DUTY_SLA_OK")
     finally:
         for n in names:
             sys.modules.pop(n, None)
@@ -691,3 +926,5 @@ if __name__ == "__main__":
     run()
     test_http_routes()
     test_hq_put_owner_fields()
+    test_queue_sla()
+    test_duty_sla()

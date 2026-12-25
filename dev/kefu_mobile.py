@@ -480,7 +480,9 @@ def load_needs():
                         "owner_role": e.get("owner_role") or "客服售后",
                         "status": e.get("status") or "unclaimed",
                         "assignee": e.get("assignee") or "",
-                        "first_due_at": e.get("first_due_at") or ""})
+                        "first_due_at": e.get("first_due_at") or "",
+                        "escalate_at": e.get("escalate_at") or "",
+                        "escalate_level": int(e.get("escalate_level") or 0)})
             seen.add(str(uid))
     sil = _load_json(AI_SILENCE, {}) or {}
     if isinstance(sil, dict):
