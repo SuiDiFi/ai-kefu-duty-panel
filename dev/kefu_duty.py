@@ -24,6 +24,10 @@ import time
 
 sys.path.insert(0, "/root/kefu_ops")
 import kefu_watch as kw  # noqa: E402
+try:
+    import queue_sla  # noqa: E402  PR-2: 待办 SLA 计算（普通 / 资金）
+except Exception:
+    queue_sla = None
 
 BASE = kw.BASE
 ST = kw.ST_DIR
@@ -34,7 +38,7 @@ NOTIFIED = os.path.join(ST, "duty_notified.json")
 PAUSE = os.path.join(ST, "pause")
 SENT_IDS = os.path.join(ST, "ai_sent_ids.json")
 
-# 升级档位：等待达到对应分钟数即提醒一次，每档只提醒一次
+# 旧档位仅作兼容兜底；PR-2 起以 queue_sla 计算普通/资金 SLA。
 LEVELS = [(30, "30分钟"), (120, "2小时"), (360, "6小时"), (1440, "24小时")]
 SCAN_HOURS = 24
 WORKBENCH = "https://m.taojing.xyz/kefukss/kefu/pc"
@@ -42,6 +46,7 @@ WORKBENCH = "https://m.taojing.xyz/kefukss/kefu/pc"
 # 保证"转人工后没人接手"的会话永远留在待办里，不再自己消失
 HUMAN_Q = os.path.join(ST, "human_queue.json")
 HQ_HIST = os.path.join(ST, "hq_history.json")
+HQ_HIST_MAX = 300
 
 
 def hist_closed_uids():
@@ -145,21 +150,78 @@ def last_customer_msg(uid, kefu_ids):
 
 
 def collect_queue():
-    """从持久化人工接管队列取待办（不受 SCAN_HOURS 限制）。"""
+    """从持久化人工接管队列取待办（不受 SCAN_HOURS 限制），保留 SLA 所需字段。"""
     out = {}
     try:
         d = kw.load_json(HUMAN_Q, {}) or {}
     except Exception:
         return out
     for uid, e in (d or {}).items():
+        if not isinstance(e, dict):
+            continue
         out[str(uid)] = {
             "uid": str(uid),
-            "ts": float(e.get("ts", time.time())),
+            "ts": float(e.get("ts", time.time()) or time.time()),
             "at": e.get("at") or "-",
             "reason": (e.get("reason") or "")[:60],
             "user_msg": (e.get("last_msg") or "")[:60],
+            "created_at": e.get("created_at") or e.get("at") or "",
+            "claimed_at": e.get("claimed_at") or "",
+            "status": e.get("status") or "unclaimed",
+            "assignee": e.get("assignee") or "",
+            "owner_role": e.get("owner_role") or "客服售后",
+            "risk": e.get("risk") or "normal",
+            "needs_owner_decision": bool(e.get("needs_owner_decision")),
+            "first_due_at": e.get("first_due_at") or "",
+            "escalate_at": e.get("escalate_at") or "",
+            "escalate_level": int(e.get("escalate_level") or 0),
         }
     return out
+
+
+def archive_queue_item(item, by="human-replied"):
+    """销账留档（与 kefu_ai/panel 的 hq_history 结构兼容），避免静默删未归档队列项。"""
+    rec = dict(item or {})
+    uid = str(rec.get("uid") or "")
+    if not uid:
+        return False
+    rec["uid"] = uid
+    rec["closed_at"] = kw.now_str()
+    rec["closed_ts"] = time.time()
+    rec["closed_by"] = by
+    try:
+        rec["waited_min"] = int((time.time() - float(rec.get("ts") or time.time())) // 60)
+    except Exception:
+        rec["waited_min"] = 0
+    rec["superseded"] = False
+    try:
+        import hq_mask as _hq_mask
+        rec = _hq_mask.sanitize_item(rec)
+    except Exception:
+        pass
+    try:
+        items = kw.load_json(HQ_HIST, []) or []
+        if not isinstance(items, list):
+            items = []
+        items.insert(0, rec)
+        kw.save_json(HQ_HIST, items[:HQ_HIST_MAX])
+        return True
+    except Exception as e:
+        log("archive fail uid=%s: %r" % (uid, e))
+        return False
+
+
+def _sla_for(item, now):
+    """Return SLA projection; fallback to legacy level thresholds if queue_sla missing."""
+    it = item or {}
+    if queue_sla is not None:
+        return queue_sla.apply_sla(it, now)
+    waited_min = int(max(0, now - float(it.get("ts") or now)) // 60)
+    lvl = 0
+    for i, (mins, _) in enumerate(LEVELS):
+        if waited_min >= mins:
+            lvl = i + 1
+    return {"first_due_at": "", "escalate_at": "", "escalate_level": lvl, "sla_class": "normal"}
 
 
 def main():
@@ -172,43 +234,82 @@ def main():
         return
 
     kefu_ids = kw.load_kefu_ids()
-    trs = collect_transfers()
-    for uid, e in collect_queue().items():
-        if uid not in trs or e["ts"] < trs[uid]["ts"]:
+    # 持久化队列是权威（保留 status/assignee/risk/SLA 字段）；审计流水只补队列里没有的旧 uid
+    trs = collect_queue()
+    for uid, e in collect_transfers().items():
+        if uid not in trs:
             trs[uid] = e
     # 已销账的待办不再督办、也不再回到待办页（重新开单会解除屏蔽）
     closed = hist_closed_uids()
     for u in [u for u in trs if u in closed]:
         trs.pop(u, None)
+    try:
+        raw_queue = kw.load_json(HUMAN_Q, {}) or {}
+    except Exception:
+        raw_queue = {}
+    if not isinstance(raw_queue, dict):
+        raw_queue = {}
     notified = kw.load_json(NOTIFIED, {}) or {}
     todo = []
     now = time.time()
+    queue_changed = False
 
     for uid, t in sorted(trs.items(), key=lambda x: -x[1]["ts"]):
+        qitem = raw_queue.get(uid) if isinstance(raw_queue.get(uid), dict) else None
         if human_takeover(uid, t["ts"], kefu_ids):
             notified.pop(uid, None)
-            # 真人已接手 -> 从持久化队列销账
-            try:
-                d = kw.load_json(HUMAN_Q, {}) or {}
-                if uid in d:
-                    d.pop(uid, None)
-                    try:
-                        import hq_mask as _hq_mask
-                        d = _hq_mask.sanitize_queue(d)
-                    except Exception:
-                        pass
-                    kw.save_json(HUMAN_Q, d)
-            except Exception:
-                pass
+            # 真人已接手：先写脱敏历史留档再从队列移除，不再静默丢弃。
+            if qitem is not None and not args.dry_run:
+                qfull = dict(qitem)
+                qfull.setdefault("uid", uid)
+                if archive_queue_item(qfull, "human-replied"):
+                    raw_queue.pop(uid, None)
+                    queue_changed = True
             continue
-        waited = int((now - t["ts"]) / 60)
-        todo.append({"uid": uid, "waited_min": waited, "at": t["at"],
-                     "reason": t["reason"], "user_msg": t["user_msg"]})
 
-        stage = 0
-        for i, (mins, _) in enumerate(LEVELS):
-            if waited >= mins:
-                stage = i + 1
+        waited = int((now - t["ts"]) / 60)
+        sla_item = qitem if qitem is not None else {
+            "uid": uid, "ts": t["ts"], "risk": t.get("risk") or "normal",
+            "needs_owner_decision": bool(t.get("needs_owner_decision")),
+        }
+        sla = _sla_for(sla_item, now)
+        stage = int(sla.get("escalate_level") or 0)
+
+        if qitem is not None:
+            qnew = dict(qitem)
+            changed = False
+            checks = [
+                ("owner_role", qitem.get("owner_role") or "客服售后"),
+                ("first_due_at", sla.get("first_due_at") or ""),
+                ("escalate_at", sla.get("escalate_at") or ""),
+                ("escalate_level", max(int(qitem.get("escalate_level") or 0), stage)),
+            ]
+            for key, val in checks:
+                if qnew.get(key) != val:
+                    qnew[key] = val
+                    changed = True
+            if changed:
+                raw_queue[uid] = qnew
+                queue_changed = True
+            qitem = qnew
+            stage = int(qnew.get("escalate_level") or stage)
+
+        meta = qitem or t
+        todo.append({
+            "uid": uid, "waited_min": waited, "at": t.get("at") or "-",
+            "reason": t.get("reason") or "", "user_msg": t.get("user_msg") or "",
+            "status": meta.get("status") or "unclaimed",
+            "assignee": meta.get("assignee") or "",
+            "owner_role": meta.get("owner_role") or "客服售后",
+            "risk": meta.get("risk") or "normal",
+            "needs_owner_decision": bool(meta.get("needs_owner_decision")),
+            "first_due_at": sla.get("first_due_at") or meta.get("first_due_at") or "",
+            "escalate_at": sla.get("escalate_at") or "",
+            "escalate_level": stage,
+            "created_at": meta.get("created_at") or t.get("at") or "",
+            "claimed_at": meta.get("claimed_at") or "",
+        })
+
         if stage == 0:
             continue
         if notified.get(uid, 0) >= stage:
@@ -233,12 +334,20 @@ def main():
             log("escalate uid=%s stage=%d waited=%smin push=%s" % (uid, stage, waited, ok))
 
     if not args.dry_run:
+        if queue_changed:
+            try:
+                import hq_mask as _hq_mask
+                save_q = _hq_mask.sanitize_queue(raw_queue)
+            except Exception:
+                save_q = raw_queue
+            kw.save_json(HUMAN_Q, save_q)
         kw.save_json(NOTIFIED, notified)
         kw.save_json(TODO, {"updated": kw.now_str(), "items": todo})
     log("scan done: transfers=%d todo=%d%s" % (len(trs), len(todo), " [dry-run]" if args.dry_run else ""))
     for it in todo:
-        log("  TODO uid=%s waited=%smin reason=%s msg=%s"
-            % (it["uid"], it["waited_min"], it["reason"] or "-", it["user_msg"] or "-"))
+        log("  TODO uid=%s waited=%smin status=%s assignee=%s stage=%s reason=%s msg=%s"
+            % (it["uid"], it["waited_min"], it.get("status"), it.get("assignee") or "-",
+               it.get("escalate_level"), it["reason"] or "-", it["user_msg"] or "-"))
 
 
 if __name__ == "__main__":

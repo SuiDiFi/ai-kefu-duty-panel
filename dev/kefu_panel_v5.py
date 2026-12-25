@@ -1760,6 +1760,28 @@ class H(BaseHTTPRequestHandler):
         #    归一：非 dict 一律当空 dict；原文留给需要的路由自己取。
         b = raw_b if isinstance(raw_b, dict) else {}
         aid = str(b.get("id") or "")
+        if p == "/api/hq/agent/claim":
+            try:
+                import panel_hq as phq
+                return self._send(200, phq.agent_claim(
+                    str(b.get("uid") or ""), b.get("lock_ver")))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/hq/agent/progress":
+            try:
+                import panel_hq as phq
+                nodv = b.get("needs_owner_decision")
+                if not isinstance(nodv, bool):
+                    nodv = None
+                return self._send(200, phq.agent_progress(
+                    str(b.get("uid") or ""), b.get("lock_ver"),
+                    status=str(b.get("status") or ""),
+                    note=str(b.get("note") or ""),
+                    owner_summary=str(b.get("owner_summary") or ""),
+                    needs_owner_decision=nodv,
+                    risk=b.get("risk")))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/ops_pass":
             # 设置/修改操作口令（首次设置不需要旧口令）
             ok, detail = ops_set(b.get("old_pass"), b.get("new_pass"))

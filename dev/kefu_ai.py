@@ -457,8 +457,18 @@ def auto_clear(uid):
         log("  -> auto-takeover cleared uid=%s" % uid)
 
 
+def queue_holds_ai(uid):
+    """打开的人工待办（待客服售后接手）期间，AI 必须让位，不再自动接管抢答。"""
+    e = hq_all().get(str(uid))
+    if not isinstance(e, dict):
+        return False
+    return str(e.get("status") or "unclaimed") not in ("resolved", "cancelled")
+
+
 def ai_in_charge(uid):
-    """AI 是否在接管态：自动接管中，或人工已手动释放。接管态 = AI 正常回话、不再静默。"""
+    """AI 是否在接管态：自动接管中，或人工已手动释放。待办期间以待办为准，返回 False。"""
+    if queue_holds_ai(uid):
+        return False
     return auto_active(uid) or release_floor(uid) > 0
 
 
@@ -918,6 +928,31 @@ def process_one(cfg, acfg, llm, uid, trigger, history, kefu_ids, stats):
     user_text = trigger.get("text") or ""
     hist = [{"from": h["from"], "msn": h["msn"]} for h in history]
 
+    # PR-2：售后待办存在期间（未认领 / 已认领 / waiting_owner），AI 不再抢答或自动接管。
+    # 真人（非 AI_SENT）回复仍按原语义接管并销账；BOT 进度/回复不在此误判。
+    if queue_holds_ai(uid):
+        floor_q = release_floor(uid)
+        if our_own_reply_exists(uid, max(int(trigger.get("id", 0)) - 1, floor_q), kefu_ids):
+            clear_transfer_silence(uid)
+            auto_clear(uid)
+            hq_close(uid, "human-replied")
+            audit({"uid": uid, "mid": sess.get("mid"), "tourist": sess.get("is_tourist"),
+                   "user_msg": user_text, "action": "silence", "tools": [], "reply": "",
+                   "transfer": {"reason": "真人已回复·接管销账"}, "error": "", "latency_ms": 0,
+                   "mode": acfg.get("mode", "shadow"), "sent": False, "skip": "human-replied"})
+            log("  -> skip uid=%s action=human-replied (queue hold)" % uid)
+            return None
+        hq_touch(uid, user_text, trigger.get("id", 0))
+        qe_h = hq_all().get(str(uid)) or {}
+        af_refresh(acfg, uid, sess, user_text, qe_h)
+        hq_escalate(cfg, uid, qe_h)
+        audit({"uid": uid, "mid": sess.get("mid"), "tourist": sess.get("is_tourist"),
+               "user_msg": user_text, "action": "silence", "tools": [], "reply": "",
+               "transfer": {"reason": "售后待办中·AI 让位"}, "error": "", "latency_ms": 0,
+               "mode": acfg.get("mode", "shadow"), "sent": False, "skip": "awaiting-after-sales"})
+        log("  -> skip uid=%s action=awaiting-after-sales" % uid)
+        return None
+
     # 非文本消息（图片/语音/其它媒体）：DeepSeek 是纯文本模型，无法直接读取。
     # 先尝试视觉模型转文字（若已配置 vision），否则转人工兜底，绝不直接喂给 LLM。
     mt = int(trigger.get("msn_type", 1) or 1)
@@ -981,7 +1016,8 @@ def process_one(cfg, acfg, llm, uid, trigger, history, kefu_ids, stats):
             _sil = _silence_map().get(str(uid)) or {}
             qe0 = hq_all().get(str(uid)) or {}
             since_ts = float(_sil.get("ts", 0) or 0) or float(qe0.get("ts", 0) or 0)
-            if auto_enabled(acfg) and auto_no_takeover_due(acfg, since_ts):
+            # 有待办时不再自动接管（PR-2）；仅兼容无 human_queue 的旧静默窗。
+            if not qe0 and auto_enabled(acfg) and auto_no_takeover_due(acfg, since_ts):
                 # 转人工后一直没人接手、客户还在问 -> AI 收回会话自己回，待办留给人工
                 waited = max(time.time() - since_ts, 0) / 60.0
                 auto_set(uid, "no-takeover", "转人工后 %.0f 分钟无人接手" % waited)
@@ -1005,70 +1041,9 @@ def process_one(cfg, acfg, llm, uid, trigger, history, kefu_ids, stats):
                 log("  -> skip uid=%s action=transfer-silence" % uid)
                 return None
 
-    # 人工接管队列：已开单且真人未接管 -> 不走 LLM 自由发挥。
-    # 旧行为是静默窗(30min)一过 AI 又自由作答，于是出现"已帮您催了"式无限安抚空转。
-    # 现在改为：只按固定间隔回一句"已升级给专人、会亲自联系你"，且到点强制升级推送，
-    # 直到真人回复或人工在面板销账为止。
-    # 已开单且 AI 不在接管态：真人未接管 -> 不走 LLM 自由发挥。
-    # 旧行为是静默窗(30min)一过 AI 又自由作答，于是出现"已帮您催了"式无限安抚空转。
-    # 现在改为：只按固定间隔回一句"已升级给专人、会亲自联系你"，且到点强制升级推送，
-    # 直到真人回复、人工在面板销账，或触发下面的自动接管为止。
-    qe = hq_all().get(str(uid))
-    if qe and not ai_in_charge(uid):
-        floor_q = release_floor(uid)
-        if our_own_reply_exists(uid, max(int(trigger.get("id", 0)) - 1, floor_q), kefu_ids):
-            hq_close(uid, "human-replied")
-            auto_clear(uid)                 # 真人开口 -> AI 让位
-            clear_transfer_silence(uid)
-        else:
-            hq_touch(uid, user_text, trigger.get("id", 0))
-            qe = hq_all().get(str(uid)) or qe
-            af_refresh(acfg, uid, sess, user_text, qe)
-            if auto_enabled(acfg) and auto_no_takeover_due(acfg, qe.get("ts")):
-                waited = max(time.time() - float(qe.get("ts", 0) or 0), 0) / 60.0
-                auto_set(uid, "no-takeover", "待办挂了 %.0f 分钟无人接手" % waited)
-                clear_transfer_silence(uid)
-                notify(cfg, "AI-自动接管", uid, user_text,
-                       ["【触发】人工待办挂了 %.0f 分钟没人接手，客户还在发消息" % waited,
-                        "【动作】AI 已收回会话继续应答（客户不再干等）",
-                        "【待办】仍留在待办页，真人一来回复即自动让位",
-                        "【处理入口】https://kf.monshop.cn"])
-                log("  -> auto-takeover uid=%s waited=%.0fmin (queue)" % (uid, waited))
-            else:
-                hq_escalate(cfg, uid, qe)
-                gap = int(acfg.get("escalation_reply_gap_sec", 1800))
-                since_reply = time.time() - float(qe.get("last_reply_ts", 0) or 0)
-                if since_reply < gap:
-                    audit({"uid": uid, "mid": sess.get("mid"), "tourist": sess.get("is_tourist"),
-                           "user_msg": user_text, "action": "escalate", "tools": [], "reply": "",
-                           "transfer": {"reason": "人工未接管·冷静期内不刷屏"}, "error": "",
-                           "latency_ms": 0, "mode": acfg.get("mode", "shadow"), "sent": False,
-                           "skip": "escalation-quiet"})
-                    log("  -> skip uid=%s action=escalation-quiet (%.0fmin<%dmin)"
-                        % (uid, since_reply / 60.0, gap / 60))
-                    return None
-                text = (acfg.get("escalation_reply")
-                        or "亲，你这个我已经单独记下来交给专人跟进啦，会亲自联系你，不会让你一直等着的。")
-                rec = {"uid": uid, "mid": sess.get("mid"), "tourist": sess.get("is_tourist"),
-                       "user_msg": user_text, "action": "escalate", "tools": [], "reply": text,
-                       "transfer": {"reason": "人工未接管·已升级"}, "error": "", "latency_ms": 0,
-                       "mode": acfg.get("mode", "shadow"), "sent": False, "skip": ""}
-                if not os.path.exists(kw.PAUSE_FILE) and str(acfg.get("mode", "shadow")) == "live":
-                    ok, detail = kw.ws_send(cfg, uid, text)
-                    rec["sent"] = bool(ok)
-                    if ok:
-                        time.sleep(1.2)
-                        record_our_reply(uid, kefu_ids)
-                        stats["replied"] += 1
-                d = hq_all()
-                if str(uid) in d:
-                    d[str(uid)]["last_reply_ts"] = time.time()
-                    d[str(uid)]["replies"] = int(d[str(uid)].get("replies", 0)) + 1
-                    _hq_save(d)
-                log("  -> escalate-reply uid=%s (第%d次)" % (
-                    uid, int((hq_all().get(str(uid)) or {}).get("replies", 0))))
-                audit(rec)
-                return rec
+    # 人工接管队列分支已在上方 queue_holds_ai() 统一处理：
+    # 待办期间 AI 让位，不自动接管、不发 escalation_reply；真人回复在那里销账。
+    # 无待办时下方按正常 LLM 流程处理。
 
     # 售后分析卡：命中硬闸门的消息先算一张卡——
     #   自助类（下载/闪退/链接打不开等）→ 旁路闸门，AI 带纪律直接解决；

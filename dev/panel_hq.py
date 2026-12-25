@@ -13,12 +13,15 @@ import re
 import time
 import datetime as _dt
 
-from panel_common import HUMAN_Q, ST, kw, _WLOCK, AI_SILENCE, AI_AUTO, HQ_HIST
+from panel_common import HUMAN_Q, ST, kw, _WLOCK, AI_SILENCE, AI_AUTO, AI_RELEASE, HQ_HIST
 from hq_mask import mask_text as _mask_text, sanitize_item as _sanitize_item
 
 HQ_AUDIT = os.path.join(ST, "hq_audit.jsonl")
 AGENT_TOKEN_FILE = os.path.join(ST, "queue_agent_token")
+AI_SENT_FILE = os.path.join(ST, "ai_sent_ids.json")
 ADMIN_ACTORS = {"panel", "admin", "owner", "店主", "管理员"}
+AGENT_ACTOR = "客服售后"
+AGENT_RISKS = ("normal", "money", "privacy", "abuse", "unknown")
 
 
 def _now():
@@ -280,10 +283,13 @@ def _snapshot(item):
     return {
         "status": item.get("status"),
         "assignee": item.get("assignee"),
+        "owner_role": item.get("owner_role"),
         "lock_ver": item.get("lock_ver"),
         "needs_owner_decision": bool(item.get("needs_owner_decision")),
         "risk": item.get("risk"),
         "escalate_level": item.get("escalate_level"),
+        "first_due_at": item.get("first_due_at"),
+        "escalate_at": item.get("escalate_at"),
         "close_reason_masked": _mask_text(item.get("close_reason")),
     }
 
@@ -340,6 +346,180 @@ def _commit_queue(old_q, new_q, event):
             _atomic_write_json(HUMAN_Q, old_q)
         finally:
             raise
+
+
+def _commit_queue_side_files(old_q, new_q, event, side_files):
+    """Persist queue + side JSON files then audit; rollback all on any failure."""
+    try:
+        _atomic_write_json(HUMAN_Q, new_q)
+        for path, existed, old, new in side_files:
+            if new is not None:
+                _atomic_write_json(path, new)
+        _append_audit(event)
+    except Exception:
+        try:
+            _atomic_write_json(HUMAN_Q, old_q)
+        except Exception:
+            pass
+        for path, existed, old, new in side_files:
+            try:
+                _restore_json_file(path, existed, old)
+            except Exception:
+                pass
+        raise
+
+
+def agent_claim(uid, lock_ver=None):
+    """Agent-only claim: fixed actor/assignee, lock_ver required, clears stale AI ownership."""
+    uid, err = _require_uid(uid)
+    if err:
+        return err
+    with _WLOCK:
+        q = _load_q()
+        raw = q.get(uid)
+        if raw is None:
+            return {"ok": False, "error": "not found", "uid": uid}
+        cur = _norm(raw, uid=uid)
+        if str(cur.get("status") or "unclaimed") in ("resolved", "cancelled"):
+            return {"ok": False, "error": "invalid status", "conflict": True, "item": _public_item(cur)}
+        ok, cerr = _check_lock(cur, lock_ver, required=True)
+        if not ok:
+            return cerr
+        owner0 = str(cur.get("assignee") or "").strip()
+        if owner0 and owner0 == AGENT_ACTOR and cur.get("status") in ("claimed", "waiting_owner"):
+            return {"ok": True, "item": _public_item(cur), "idempotent": True}
+        if owner0 and owner0 != AGENT_ACTOR:
+            return {"ok": False, "error": "already claimed", "conflict": True, "item": _public_item(cur)}
+        before = _norm(dict(cur), uid=uid)
+        cur["status"] = "claimed"
+        cur["assignee"] = AGENT_ACTOR
+        cur["claimed_at"] = _now()
+        cur["updated_at"] = _now()
+        cur["last_actor"] = AGENT_ACTOR
+        cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
+        cur = _sanitize_item(cur)
+        old_q = dict(q)
+        new_q = dict(q)
+        new_q[uid] = cur
+        event = _audit_event("claim", AGENT_ACTOR, before, cur, note="agent claim")
+
+        side_files = []
+        for path in (AI_AUTO, AI_RELEASE):
+            existed = os.path.exists(path)
+            old = _read_json_file(path, {})
+            if not isinstance(old, dict):
+                old = {}
+            new = None
+            if uid in old:
+                new = dict(old)
+                new.pop(uid, None)
+            side_files.append((os.path.abspath(path), existed, old, new))
+        _commit_queue_side_files(old_q, new_q, event, side_files)
+        return {"ok": True, "item": _public_item(cur)}
+
+
+def agent_progress(uid, lock_ver=None, status=None, note="", owner_summary="",
+                   needs_owner_decision=None, risk=None):
+    """Agent progress: owner summary/progress only; no resolve/cancel/send/funds."""
+    uid, err = _require_uid(uid)
+    if err:
+        return err
+    requested_status = str(status or "").strip()
+    if requested_status and requested_status not in ("claimed", "waiting_owner"):
+        return {"ok": False, "error": "invalid status"}
+    with _WLOCK:
+        q = _load_q()
+        raw = q.get(uid)
+        if raw is None:
+            return {"ok": False, "error": "not found", "uid": uid}
+        before = _norm(raw, uid=uid)
+        ok, cerr = _check_lock(before, lock_ver, required=True)
+        if not ok:
+            return cerr
+        if str(before.get("assignee") or "").strip() != AGENT_ACTOR:
+            return {"ok": False, "error": "assignee mismatch", "conflict": True, "item": _public_item(before)}
+        cur_status = str(before.get("status") or "unclaimed")
+        if cur_status not in ("claimed", "waiting_owner"):
+            return {"ok": False, "error": "task not claimed", "conflict": True, "item": _public_item(before)}
+        status = requested_status or cur_status
+        if cur_status == "waiting_owner" and status != "waiting_owner":
+            return {"ok": False, "error": "invalid transition", "conflict": True, "item": _public_item(before)}
+        if risk is not None:
+            risk = str(risk or "").strip().lower()
+            if risk not in AGENT_RISKS:
+                return {"ok": False, "error": "invalid risk", "item": _public_item(before)}
+        else:
+            risk = str(before.get("risk") or "normal")
+        if isinstance(needs_owner_decision, bool):
+            needs = needs_owner_decision
+        elif needs_owner_decision is None:
+            needs = bool(before.get("needs_owner_decision"))
+        else:
+            needs = str(needs_owner_decision).strip().lower() in ("1", "true", "yes", "是")
+        if status == "waiting_owner":
+            needs = True
+        cur = _norm(dict(before), uid=uid)
+        cur["status"] = status
+        cur["risk"] = risk
+        cur["needs_owner_decision"] = bool(needs)
+        if note:
+            cur["note"] = _mask_text(note)
+        if owner_summary:
+            cur["owner_summary"] = _mask_text(owner_summary)
+        cur["updated_at"] = _now()
+        cur["last_actor"] = AGENT_ACTOR
+        cur["lock_ver"] = int(before.get("lock_ver") or 0) + 1
+        cur = _sanitize_item(cur)
+        event = _audit_event("progress", AGENT_ACTOR, before, cur, note=(note or owner_summary or ""))
+        old_q = dict(q)
+        new_q = dict(q)
+        new_q[uid] = cur
+        _commit_queue(old_q, new_q, event)
+        return {"ok": True, "item": _public_item(cur)}
+
+
+def record_agent_reply(uid, kefu_ids=None, log_id=None):
+    """Append a BOT-sent customer reply log id to ai_sent_ids (used by PR-3 send path).
+
+    kefu_ai.our_own_reply_exists and kefu_duty.human_takeover already ignore ids in
+    this file, so BOT replies are not mistaken for human takeover.
+    """
+    uid = str(uid or "").strip()
+    if not uid:
+        return False
+    if log_id is None:
+        try:
+            cfg = kw.load_cfg()
+            ids = kefu_ids or kw.load_kefu_ids(cfg.get("db", "monkm"))
+            kin = ",".join("'%s'" % kw.esc(x) for x in ids)
+            out = kw.db_query(
+                "select ifnull(max(id),0) from xinmeng_kefu_log where uid in (%s) "
+                "and to_uid='%s' and msn_type=1" % (kin, kw.esc(uid)))
+            if not out:
+                return False
+            log_id = int(out.strip().split("\n")[0] or 0)
+        except Exception:
+            return False
+    try:
+        log_id = int(log_id)
+    except Exception:
+        return False
+    if log_id <= 0:
+        return False
+    with _WLOCK:
+        d = kw.load_json(AI_SENT_FILE, {"ids": []})
+        if isinstance(d, list):
+            ids = list(d)
+        elif isinstance(d, dict):
+            ids = list(d.get("ids") or [])
+        else:
+            ids = []
+        norm = [str(x) for x in ids]
+        if str(log_id) in norm:
+            return True
+        norm.append(str(log_id))
+        kw.save_json(AI_SENT_FILE, {"ids": norm[-3000:]})
+    return True
 
 
 def claim(uid, assignee="", actor="", lock_ver=None, admin_reassign=False):
