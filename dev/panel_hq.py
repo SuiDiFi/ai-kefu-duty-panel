@@ -6,6 +6,7 @@ State is stored in human_queue.json; audit is appended to hq_audit.jsonl.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -16,6 +17,7 @@ from panel_common import HUMAN_Q, ST, kw, _WLOCK, AI_SILENCE, AI_AUTO, HQ_HIST
 from hq_mask import mask_text as _mask_text, sanitize_item as _sanitize_item
 
 HQ_AUDIT = os.path.join(ST, "hq_audit.jsonl")
+AGENT_TOKEN_FILE = os.path.join(ST, "queue_agent_token")
 ADMIN_ACTORS = {"panel", "admin", "owner", "店主", "管理员"}
 
 
@@ -30,6 +32,47 @@ def _load_q():
 
 def _save_q(d):
     kw.save_json(HUMAN_Q, d)
+
+
+def _load_agent_token():
+    try:
+        with open(AGENT_TOKEN_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def agent_token_ok(provided):
+    tok = _load_agent_token()
+    if not tok or not provided:
+        return False
+    try:
+        return hmac.compare_digest(str(provided).strip(), tok)
+    except Exception:
+        return False
+
+
+def generate_agent_token():
+    """Create/rotate state/queue_agent_token (0600). Returns only the file path."""
+    import secrets
+    path = AGENT_TOKEN_FILE
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tok = secrets.token_urlsafe(32)
+    tmp = path + ".tmp." + str(os.getpid()) + "." + str(time.time_ns())
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(tok + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+    return path
 
 
 
@@ -69,6 +112,11 @@ def _norm(item, uid=""):
     it.setdefault("needs_owner_decision", False)
     it.setdefault("owner_summary", "")
     it.setdefault("assignee", "")
+    it.setdefault("owner_role", "客服售后")
+    it.setdefault("first_due_at", "")
+    it.setdefault("escalate_at", "")
+    it.setdefault("last_customer_msg_at", "")
+    it.setdefault("last_agent_reply_at", "")
     # preserve legacy timestamps if present
     if "created_at" not in it:
         it["created_at"] = str(it.get("at") or "")
@@ -113,6 +161,82 @@ def list_queue(status="", assignee="", limit=200):
     except Exception:
         lim = 200
     return {"ok": True, "items": items[:lim], "total": len(items)}
+
+
+def _m(value):
+    s = str(value or "").strip()
+    return _mask_text(s) if s else ""
+
+
+def _agent_item(item, now=None):
+    """Strict whitelist view for the read-only agent feed.
+
+    Intentionally excludes media, vision, raw card/cost/suggestion, raw audit,
+    first_msg, replies and other fields not needed by the after-sales agent.
+    """
+    it = _norm(item, uid=item.get("uid"))
+    card = it.get("card") if isinstance(it.get("card"), dict) else {}
+    problem = card.get("problem") if isinstance(card.get("problem"), dict) else {}
+    route = str(card.get("route") or "") if isinstance(card.get("route"), str) else ""
+    if route not in ("self_service", "decision"):
+        route = ""
+    now = time.time() if now is None else float(now)
+    try:
+        ts = float(it.get("ts") or 0)
+    except Exception:
+        ts = 0.0
+    wait_min = max(0, int((now - ts) // 60)) if ts > 0 else 0
+    return {
+        "uid": str(it.get("uid") or ""),
+        "owner_role": str(it.get("owner_role") or "客服售后"),
+        "status": str(it.get("status") or "unclaimed"),
+        "assignee": str(it.get("assignee") or ""),
+        "kind": str(it.get("kind") or ""),
+        "source": str(it.get("source") or "ai_transfer"),
+        "reason_masked": _m(it.get("reason")),
+        "last_msg_masked": _m(it.get("last_msg")),
+        "owner_summary_masked": _m(it.get("owner_summary")),
+        "problem_type_masked": _m(problem.get("type")) if isinstance(problem.get("type"), str) else "",
+        "route": route,
+        "risk": str(it.get("risk") or "normal"),
+        "needs_owner_decision": bool(it.get("needs_owner_decision")),
+        "wait_min": wait_min,
+        "created_at": str(it.get("created_at") or it.get("at") or ""),
+        "updated_at": str(it.get("updated_at") or it.get("at") or ""),
+        "claimed_at": str(it.get("claimed_at") or ""),
+        "first_due_at": str(it.get("first_due_at") or ""),
+        "escalate_at": str(it.get("escalate_at") or ""),
+        "escalate_level": int(it.get("escalate_level") or 0),
+        "lock_ver": int(it.get("lock_ver") or 0),
+    }
+
+
+def list_agent_tasks(status="", assignee="", limit=100):
+    """Read-only sanitized queue feed for the after-sales agent (PR-1)."""
+    q = _load_q()
+    now = time.time()
+    rows = []
+    for uid, v in q.items():
+        it = _norm(v, uid=uid)
+        st = str(it.get("status") or "unclaimed")
+        if status and st != str(status):
+            continue
+        if not status and st in ("resolved", "cancelled"):
+            continue
+        if assignee and str(it.get("assignee") or "") != str(assignee):
+            continue
+        try:
+            ts = float(it.get("ts") or 0)
+        except Exception:
+            ts = 0.0
+        rows.append((ts, _agent_item(it, now)))
+    rows.sort(key=lambda x: (x[0], x[1].get("uid") or ""))
+    try:
+        lim = max(1, min(int(limit or 100), 200))
+    except Exception:
+        lim = 100
+    total = len(rows)
+    return {"ok": True, "items": [x[1] for x in rows[:lim]], "total": total, "limit": lim}
 
 
 def _require_uid(uid):

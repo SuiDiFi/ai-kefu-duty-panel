@@ -476,7 +476,11 @@ def load_needs():
                         "last": e.get("last_msg", ""), "at": e.get("at", ""),
                         "tier": int(e.get("tier", 0)), "replies": int(e.get("replies", 0)),
                         "closable": True, "media": e.get("media", ""),
-                        "vision": e.get("vision", "")})
+                        "vision": e.get("vision", ""),
+                        "owner_role": e.get("owner_role") or "客服售后",
+                        "status": e.get("status") or "unclaimed",
+                        "assignee": e.get("assignee") or "",
+                        "first_due_at": e.get("first_due_at") or ""})
             seen.add(str(uid))
     sil = _load_json(AI_SILENCE, {}) or {}
     if isinstance(sil, dict):

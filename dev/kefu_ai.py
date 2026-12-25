@@ -60,6 +60,13 @@ AI_AUTO = os.path.join(kw.ST_DIR, "ai_auto.json")
 # 人工接管队列（持久化）：转人工 / 待确认工单后一直挂着，直到真人回复或人工关闭，
 # 不随静默窗、不随督办扫描窗过期消失 —— 修掉"客户被空转安抚耗着"的老问题
 HUMAN_Q = os.path.join(kw.ST_DIR, "human_queue.json")
+QUEUE_OWNER_ROLE = "客服售后"
+QUEUE_FIRST_DUE_SEC = 10 * 60
+QUEUE_ESCALATE_SEC = 30 * 60
+
+
+def _queue_ts_str(ts):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(ts)))
 
 
 def _hq_save(d):
@@ -561,7 +568,7 @@ def hist_closed_uids():
 VISION_PREFIX = engine.VISION_PREFIX      # 单一来源：ai/engine.py
 
 
-def hq_put(uid, kind, reason, user_text, msg_id=0, media="", vision="", card=None):
+def hq_put(uid, kind, reason, user_text, msg_id=0, media="", vision="", card=None, source=""):
     """开单：转人工 / 待确认工单。已开单则只刷新最后动态。
     media=客户发来的图片相对路径（/uploads/kefu/...），留空表示非图片消息。
     vision=视觉模型识别出的图片文字描述；留空时会自动从 user_text 的「[图片内容] 」前缀里取。
@@ -573,22 +580,54 @@ def hq_put(uid, kind, reason, user_text, msg_id=0, media="", vision="", card=Non
     d = hq_all()
     e = d.get(str(uid))
     now = time.time()
+    at_s = kw.now_str()
+    src = str(source or "").strip()[:32] or {
+        "transfer": "ai_transfer", "takeover": "takeover",
+        "ticket": "ticket", "媒体消息": "media",
+    }.get(kind, "ai_transfer")
     if not e:
         e = {"uid": str(uid), "kind": kind, "reason": (reason or "")[:80],
              "first_msg": (user_text or "")[:120], "last_msg": (user_text or "")[:120],
              "msg_id": int(msg_id or 0), "ts": now, "seen_ts": now,
-             "at": kw.now_str(), "tier": 0, "last_push_ts": 0,
+             "at": at_s, "tier": 0, "last_push_ts": 0,
              "last_reply_ts": 0, "replies": 0, "state": "open",
+             "owner_role": QUEUE_OWNER_ROLE, "status": "unclaimed", "assignee": "",
+             "source": src, "risk": "normal", "needs_owner_decision": False,
+             "owner_summary": "", "claimed_at": "",
+             "created_at": at_s, "updated_at": at_s,
+             "first_due_at": _queue_ts_str(now + QUEUE_FIRST_DUE_SEC),
+             "escalate_at": _queue_ts_str(now + QUEUE_ESCALATE_SEC),
+             "last_customer_msg_at": at_s, "last_agent_reply_at": "",
+             "escalate_level": 0, "last_actor": "", "lock_ver": 0,
              "media": media or "", "vision": (vision or "")[:300]}
         if isinstance(card, dict):
             e["card"] = card
     else:
+        # 旧记录缺新字段时补默认；保留已有认领/状态，不因再次开单重置归属
+        e.setdefault("owner_role", QUEUE_OWNER_ROLE)
+        e.setdefault("status", "unclaimed")
+        e.setdefault("assignee", "")
+        e.setdefault("risk", "normal")
+        e.setdefault("needs_owner_decision", False)
+        e.setdefault("owner_summary", "")
+        e.setdefault("claimed_at", "")
+        e.setdefault("escalate_level", 0)
+        e.setdefault("last_actor", "")
+        e.setdefault("lock_ver", 0)
+        e.setdefault("created_at", str(e.get("at") or at_s))
+        e.setdefault("last_agent_reply_at", "")
+        base_ts = float(e.get("ts", now) or now)
+        e.setdefault("first_due_at", _queue_ts_str(base_ts + QUEUE_FIRST_DUE_SEC))
+        e.setdefault("escalate_at", _queue_ts_str(base_ts + QUEUE_ESCALATE_SEC))
         e["kind"] = kind
         e["reason"] = (reason or "")[:80]
         e["last_msg"] = (user_text or "")[:120]
         e["msg_id"] = int(msg_id or e.get("msg_id", 0))
         e["seen_ts"] = now
         e["state"] = "open"
+        e["source"] = src
+        e["updated_at"] = at_s
+        e["last_customer_msg_at"] = at_s
         if media:
             e["media"] = media
         if vision:
@@ -608,6 +647,8 @@ def hq_touch(uid, user_text, msg_id=0, card=None):
     e["last_msg"] = (user_text or "")[:120]
     e["msg_id"] = int(msg_id or e.get("msg_id", 0))
     e["seen_ts"] = time.time()
+    e["updated_at"] = kw.now_str()
+    e["last_customer_msg_at"] = kw.now_str()
     if isinstance(card, dict):
         e["card"] = card
     d[str(uid)] = e
@@ -899,7 +940,7 @@ def process_one(cfg, acfg, llm, uid, trigger, history, kefu_ids, stats):
                      "涉及订单、设备、报错也可以直接转人工，我来帮你对接专人。")
             hq_put(uid, "媒体消息", "客户发送了%s，AI 暂不支持识别，需人工跟进" % kind_label,
                    "[%s] 客户发送的非文本消息，AI 无法读取内容" % kind_label, trigger.get("id", 0),
-                   media=(trigger.get("raw") or "") if mt == 3 else "")
+                   media=(trigger.get("raw") or "") if mt == 3 else "", source="media")
             # 防止同一客户连发多张图被同一句兜底刷屏：按 uid 做 60s 冷却
             cd = (kw.load_json(AI_CD, {}) if os.path.exists(AI_CD) else {}) or {}
             now_ts = time.time()
@@ -1107,7 +1148,8 @@ def process_one(cfg, acfg, llm, uid, trigger, history, kefu_ids, stats):
                        trigger.get("id", 0),
                        media=(trigger.get("raw") or "") if mt == 3 else "",
                        vision=(vdesc or "") if mt == 3 else "",
-                       card=af_card if isinstance(af_card, dict) else None)
+                       card=af_card if isinstance(af_card, dict) else None,
+                       source="takeover")
                 quiet = auto_sec(acfg, "auto_resume_quiet_sec")
                 _cdq = kw.load_json(AI_CD, {}) or {}
                 if (time.time() - float(_cdq.get(uid, 0) or 0)) < quiet:
@@ -1130,7 +1172,8 @@ def process_one(cfg, acfg, llm, uid, trigger, history, kefu_ids, stats):
                 hq_put(uid, "transfer", reason, user_text, trigger.get("id", 0),
                        media=(trigger.get("raw") or "") if mt == 3 else "",
                        vision=(vdesc or "") if mt == 3 else "",
-                       card=af_card if isinstance(af_card, dict) else None)
+                       card=af_card if isinstance(af_card, dict) else None,
+                       source="ai_transfer")
                 notify(cfg, "AI-转人工", uid, user_text,
                        ["【AI判断】转人工", "【原因】%s" % reason, "【交接】%s" % summary,
                         "【耗时】%dms" % latency] + af_lines(af_card))
@@ -1146,7 +1189,8 @@ def process_one(cfg, acfg, llm, uid, trigger, history, kefu_ids, stats):
         mark_transfer_silence(uid, acfg, "待确认工单:" + res["ticket"])
         hq_put(uid, "ticket", "待确认工单:" + res["ticket"], user_text, trigger.get("id", 0),
                media=(trigger.get("raw") or "") if mt == 3 else "",
-               vision=(vdesc or "") if mt == 3 else "")
+               vision=(vdesc or "") if mt == 3 else "",
+               source="ticket")
         notify(cfg, "AI-待确认工单", uid, user_text,
                ["【AI判断】需人工确认后执行", "【工单】%s" % res["ticket"],
                 "【事项】%s" % (res.get("ticket_summary") or ""),
@@ -1272,7 +1316,8 @@ def process_one(cfg, acfg, llm, uid, trigger, history, kefu_ids, stats):
         hq_put(uid, "transfer", reason, user_text, trigger.get("id", 0),
                media=(trigger.get("raw") or "") if mt == 3 else "",
                vision=(vdesc or "") if mt == 3 else "",
-               card=af_card if isinstance(af_card, dict) else None)
+               card=af_card if isinstance(af_card, dict) else None,
+               source="ai_transfer")
         notify(cfg, "AI-转人工", uid, user_text,
                ["【AI判断】转人工", "【原因】%s" % reason,
                 "【交接】自动换货%s：%s" % ("被换货闸门拦截" if _blocked else "推送失败",
