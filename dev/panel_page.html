@@ -5086,7 +5086,7 @@ async function logout(){if(!await ask('需要重新输入账号密码。',{title
 async function loadMe(){try{__me=await api('/api/me');}catch(e){__me={};}
  /* 系统更新入口：后端按账号白名单决定可见性，前端只负责隐藏，不作为安全边界；
     进后台时顺带拉一次远端，有新版本则亮侧栏角标 + 全局横幅 */
- try{var u=await api('/api/update/status?fetch=1',null,12000);updApply(u);}catch(e){}
+ try{var u=await api('/api/update/status?fetch=1',null,20000);updApply(u);}catch(e){}
  updStartBg();}
 /* ---------- 模型接口：DeepSeek / 智谱 / 火山方舟 ----------
    参数写 ai/config.json（kefu_ai 每次 load_cfg 都读盘 → 热生效）。
@@ -7570,7 +7570,7 @@ function updApply(s){
 }
 function updBgTick(){
  if(!__updVisible||__tab==='update')return;
- api('/api/update/status?fetch=1',null,12000).then(function(s){
+ api('/api/update/status?fetch=1',null,20000).then(function(s){
   if(s&&s.visible!==false)updApply(s);}).catch(function(){});
 }
 function updStartBg(){if(__updBgTimer)return;__updBgTimer=setInterval(updBgTick,60000);}
@@ -7701,7 +7701,7 @@ function updPaint(){
 async function loadUpdate(reset){
  if(reset){__updSince=0;__updLog=[];}
  try{
-  var r=await api('/api/update/log?since='+__updSince+(reset?'&fetch=1':''),null,12000);
+  var r=await api('/api/update/log?since='+__updSince+(reset?'&fetch=1':''),null,20000);
   if(!r||r.visible===false){updHide();return;}
   updApply(r.status);
   __updSt=r.status||{};

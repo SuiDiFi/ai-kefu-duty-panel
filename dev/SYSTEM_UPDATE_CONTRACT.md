@@ -1,6 +1,6 @@
 # 系统更新按钮 · 两系统统一契约（2026-12-07，2026-12-26 修订）
 
-> 2026-12-26 修订：更新改为**单次点击**（保留操作口令，去掉两步确认弹窗）；版本号严格校验、目标版本只认远端提交里的 `RELEASE_NOTES.md`；`/api/update/status` 增加目标版本/提交时间/落后提交数等字段；支持 `?fetch=1` 按需拉取远端。
+> 2026-12-26 修订：更新改为**单次点击**（保留操作口令，去掉两步确认弹窗）；版本号严格校验、目标版本只认远端提交里的 `RELEASE_NOTES.md`，确保上游发布新版本（如线上 v5.3、上游 v5.4）时能稳定显示目标版本与提交信息；`/api/update/status` 增加目标版本/提交时间/落后提交数等字段；支持 `?fetch=1` 按需拉取远端，后台每 60 秒检查并显示角标/横幅。
 >
 > 值守台侧已实现（`panel_update.py` + 设置页「系统更新」）。
 > cpay 侧由另一窗口实现，**必须按本契约落地**，否则两边的行为、字段、回滚口径会漂移。
@@ -38,7 +38,7 @@
 
 | 方法 | 路径 | 入参 | 返回 |
 |---|---|---|---|
-| GET | `/api/update/status[?fetch=1]` | `fetch=1` 时先拉取远端（带锁 + 5 秒节流；更新进行中跳过） | `status` 对象（见下） |
+| GET | `/api/update/status[?fetch=1]` | `fetch=1` 时先拉取远端（等锁最多 3 秒 + 5 秒节流；更新进行中跳过） | `status` 对象（见下） |
 | GET | `/api/update/log?since=<id>[&fetch=1]` | 增量日志 id；`fetch=1` 同 status | `{items:[log], status:{...}}` |
 | POST | `/api/update/start` | `{pr, confirm:"更新", ops_pass}`（`pr` 可留空 = 更新到 main 最新；`confirm` 由前端单次点击自动携带） | `{ok, detail}` |
 | POST | `/api/update/rollback` | `{ops_pass}` | `{ok, detail}` |
@@ -49,7 +49,8 @@
 2026-12-26 新增：`head_full, head_msg, head_at, latest_full, latest_at, latest_version, latest_notes, behind, ahead, has_update, diverged, version_cmp, check_error, checked_at`。
 
 版本与「有更新」判定口径（两系统一致）：
-- **版本号只来自仓库文件**：当前版本读本地 `RELEASE_NOTES.md` 顶部 `## ` 标题（读不到回退 `HEAD` 提交内文件）；目标版本只读远端分支对应提交里的 `RELEASE_NOTES.md`。标题必须严格匹配 `^v?\d+(\.\d+)*$`，否则视为「未标注版本」，**绝不显示仓库里不存在的版本号**。
+- **必须能发现上游新版本**：旧实现只读本地缓存的 `origin/<branch>` 且 status/log 不 fetch，也没有后台轮询，上游发布 v5.4 后会一直看不到或时有时无。现在进入更新页、点「立即检查」或后台每 60 秒轮询都会带 `?fetch=1` 按需 `git fetch`（等锁最多 3 秒、5 秒节流、更新中跳过；失败写入 `check_error` 不静默）；线上 v5.3、上游有 v5.4 时，页面稳定显示 v5.4 目标版本 + 最新提交短哈希 + 提交说明 + 提交时间，并亮侧栏角标与全局横幅。
+- **版本号只来自仓库文件**：当前版本读本地 `RELEASE_NOTES.md` 顶部 `## ` 标题（读不到回退 `HEAD` 提交内文件）；目标版本只读远端分支对应提交里的 `RELEASE_NOTES.md`。标题必须严格匹配 `^v?\d+(\.\d+)*$`，否则视为「未标注版本」，不拿任意标题当版本号。
 - 版本比较按数字段（`v5.10 > v5.9`，`v5.3 == 5.3.0`），仅用于展示提示；`version_cmp` 为 `-1/0/1` 或 `null`。
 - `has_update` 按提交图判定：`behind > 0 且 ahead == 0`（本地严格落后远端）；本地领先或同提交不提示，分叉（`behind>0 且 ahead>0`）置 `diverged=true` 并提示人工处理。
 - `latest_version` 与 `version` 相同但 `has_update=true`（同版本号有新提交）时，页面标注「同版本号，有新提交」。

@@ -39,6 +39,7 @@ RECOVER_GRACE_SEC = 90
 _VER_RE = re.compile(r"^v?(\d+(?:\.\d+)*)$", re.I)
 _FETCH_LOCK = threading.Lock()
 _LAST_FETCH_AT = 0.0
+_LAST_FETCH_ERR = ""
 FETCH_MIN_INTERVAL = 5
 PHASES = ("idle", "precheck", "backup", "pull", "verify", "restart",
           "health", "success", "rollback", "rolled_back", "failed")
@@ -311,23 +312,26 @@ def _fmt_git_time(s):
 
 
 def _fetch_remote(cfg):
-    """按需 fetch 远端（带锁 + 节流），返回错误文本或空串。"""
-    global _LAST_FETCH_AT
+    """按需 fetch 远端（带锁 + 节流），返回错误文本或空串。
+
+    并发请求不静默跳过：等锁最多 3 秒，拿到锁后若已过窗口直接返回上次结果，
+    保证同一时刻多个检查不会一个看到新版本、另一个看到旧缓存。
+    """
+    global _LAST_FETCH_AT, _LAST_FETCH_ERR
     now = time.time()
     if now - _LAST_FETCH_AT < FETCH_MIN_INTERVAL:
-        return ""
-    if not _FETCH_LOCK.acquire(False):
-        return ""
+        return _LAST_FETCH_ERR
+    if not _FETCH_LOCK.acquire(timeout=3):
+        return _LAST_FETCH_ERR
     try:
         if time.time() - _LAST_FETCH_AT < FETCH_MIN_INTERVAL:
-            return ""
+            return _LAST_FETCH_ERR
         repo = cfg.get("repo_dir") or BASE
         rc, out = _git(repo, "fetch", cfg.get("remote") or "origin",
                        cfg.get("branch") or "main", timeout=10)
         _LAST_FETCH_AT = time.time()
-        if rc != 0:
-            return "拉取远端失败：" + _clean(out)[:200]
-        return ""
+        _LAST_FETCH_ERR = ("拉取远端失败：" + _clean(out)[:200]) if rc != 0 else ""
+        return _LAST_FETCH_ERR
     finally:
         _FETCH_LOCK.release()
 
