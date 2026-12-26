@@ -151,6 +151,82 @@ try:
     assert stt.get("version") == ver and stt.get("release_notes") == notes, "status 未带版本/说明"
     print("release notes:", ver, len(notes), "lines")
 
+    # 3.5b) 版本号严格解析与数字段比较：不合法的标题绝不当作版本号
+    assert U._parse_version("v5.3") == (5, 3)
+    assert U._parse_version("5.3.1") == (5, 3, 1)
+    assert U._parse_version("v5.4 未发布") is None
+    assert U._parse_version("") is None and U._parse_version(None) is None
+    assert U._cmp_version("v5.10", "v5.9") == 1
+    assert U._cmp_version("v5.3", "5.3.0") == 0
+    assert U._cmp_version("v5.4", "v5.3") == 1
+    assert U._cmp_version("v5.4 草案", "v5.3") is None
+    assert U._release_text("## v5.4 草案\n- 草稿\n") == ("", ["草稿"])
+    assert U._release_text("## v5.4\n- 新功能\n") == ("v5.4", ["新功能"])
+    print("version parse/compare ok")
+
+    # 3.5c) 关键场景：线上跑 v5.3、上游发布 v5.4 时必须能发现并给出完整提示信息
+    #       旧逻辑只看本地缓存的 origin/*，没人 fetch 时上游 v5.4 永远不显示。
+    st0 = U.status()
+    assert st0["has_update"] is False and st0["behind"] == 0, st0
+    pusher = os.path.join(TMP, "pusher")
+    g(["clone", "-q", ORIGIN, pusher], cwd=TMP)
+    g(["config", "user.name", "test"], cwd=pusher)
+    g(["config", "user.email", "test@example.com"], cwd=pusher)
+    with open(os.path.join(pusher, "RELEASE_NOTES.md"), "w", encoding="utf-8") as f:
+        f.write("## v5.4\n- 目标版本 v5.4 测试\n")
+    g(["add", "RELEASE_NOTES.md"], cwd=pusher)
+    g(["commit", "-qm", "docs: release v5.4"], cwd=pusher)
+    g(["push", "-q", "origin", "master"], cwd=pusher)
+    # 还没 fetch：本地缓存的 origin/master 仍是旧的 → 旧行为会完全看不到 v5.4
+    stale = U.status()
+    assert stale["has_update"] is False and stale["latest_version"] == "", stale
+    # ?fetch=1（前端后台轮询/进入更新页会带）→ 发现 v5.4，版本号/短哈希/说明/时间齐全
+    U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
+    fresh = U.status(fetch_remote=True)
+    print("v5.3 -> v5.4:", fresh["version"], "->", fresh["latest_version"],
+          fresh["latest_sha"], "behind", fresh["behind"])
+    assert fresh["version"] == ver and ver.startswith("v5."), fresh
+    assert fresh["has_update"] is True and fresh["behind"] == 1 and fresh["ahead"] == 0, fresh
+    assert fresh["latest_version"] == "v5.4" and fresh["version_cmp"] == 1, fresh
+    assert fresh["latest_notes"] == ["目标版本 v5.4 测试"], fresh
+    assert fresh["latest_sha"] == g(["rev-parse", "--short", "origin/master"]), fresh
+    assert fresh["latest_msg"] == "docs: release v5.4" and fresh["latest_at"], fresh
+    assert fresh["check_error"] == "", fresh
+    assert fresh["head_at"] and fresh["head_msg"], fresh
+    # 没有 RELEASE_NOTES.md 的提交 → 目标版本为空，绝不编造
+    assert U._release_at(REPO, "HEAD") == ("", [])
+
+    # fetch 节流：同一窗口内只真正 fetch 一次；失败结果在窗口内保持一致
+    old_git, old_last, old_err = U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR
+    calls = []
+    try:
+        U._git = lambda repo, *a, **kw: (calls.append(a), (0, ""))[1]
+        U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
+        assert U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"}) == ""
+        assert U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"}) == ""
+        assert len(calls) == 1 and calls[0][:3] == ("fetch", "origin", "master"), calls
+        assert U._release_at(REPO, "origin/master")[0] == "v5.4"
+        U._LAST_FETCH_AT = 0.0
+        U._git = lambda repo, *a, **kw: (125, "boom")
+        err = U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"})
+        assert err.startswith("拉取远端失败"), err
+        assert U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"}) == err
+    finally:
+        U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR = old_git, old_last, old_err
+
+    # 本地快进后恢复「已是最新」；本地领先也不得误报有更新
+    g(["merge", "--ff-only", "-q", "origin/master"])
+    st_done = U.status()
+    assert st_done["has_update"] is False and st_done["latest_version"] == "v5.4", st_done
+    with open(os.path.join(REPO, "app.py"), "a") as f:
+        f.write("# local only\n")
+    g(["add", "app.py"])
+    g(["commit", "-qm", "local only"])
+    st2 = U.status()
+    assert st2["has_update"] is False and st2["ahead"] == 1 and st2["behind"] == 0, st2
+    g(["reset", "--hard", "-q", "origin/master"])
+    print("has_update / fetch throttle ok")
+
     # 3.6) systemd-run 独立 transient unit 启动命令 + 缺 systemd-run 时拒绝旧回退
     argv = U._spawn_systemd_argv("/usr/bin/systemd-run", "1799_1234",
                                  "/root/kefu_ops/state/system_update_worker.err")

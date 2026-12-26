@@ -1715,6 +1715,23 @@ body.bigscreen .content{overflow:hidden!important}
 .upd-log .tx{color:var(--tx2);word-break:break-all;white-space:pre-wrap}
 .upd-log .err .tx,.upd-log .bad .tx{color:var(--dntx)}
 .upd-log .warn .tx{color:var(--wntx)}
+/* 系统更新页（2026-12-26 优化）：新版本横幅、全局提示、版本/提交等宽对齐 */
+.upd-banner.new{background:var(--wnbg);border-color:var(--wn);border-left:4px solid var(--wn);color:var(--wntx)}
+.upd-mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.upd-wrap .svc.wrap>span:last-child{white-space:normal;word-break:break-word;overflow:visible}
+.upd-wrap .svc.sub{padding-top:2px;padding-bottom:2px;border-top:0;font-size:var(--fs-sm);color:var(--tx3)}
+.upd-wrap .btn:disabled{opacity:.5;cursor:not-allowed}
+.upd-global{display:none;align-items:center;gap:var(--s3);margin-bottom:var(--s3);padding:var(--s2) var(--s4);
+ border:1px solid var(--wn);border-left:4px solid var(--wn);border-radius:var(--r-sm);
+ background:var(--wnbg);color:var(--wntx);font-size:var(--fs-md);cursor:pointer}
+.upd-global.on{display:flex}
+.upd-global .ugmsg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.upd-global .btn{margin-left:auto;flex:0 0 auto}
+.ubadge{display:none;margin-left:auto;padding:0 6px;border-radius:var(--r-pill);background:var(--dn);
+ color:#fff;font-size:10px;line-height:16px;font-weight:var(--fw-sb);white-space:nowrap}
+.ubadge.on{display:inline-block}
+.ubadge.run{background:var(--ac)}
+.side.mini .ubadge{display:none!important}
 /* ===== 深色仪器化层（2026-12-22 · scaffold-master 准则） =====
    只服务深色，浅色零回归。表达「读数 / 区间 / 当前位置」，不做装饰。
    ① 导航轨＝接近实色的轨 + 环境光，层级靠微亮递进；
@@ -1819,7 +1836,7 @@ body.bigscreen .content{overflow:hidden!important}
           <div class="sgrp">账号与安全</div>
           <button class="nav" data-t="sec" onclick="go('sec')"><svg viewBox="0 0 24 24"><path d="M6 11V8a6 6 0 1 1 12 0v3"/><path d="M5 11h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z"/></svg><span class="n">安全设置</span></button>
           <!-- 系统更新（2026-12-07）：只走 PR → 合并 → 点按钮，非白名单账号前端不显示 -->
-          <button class="nav" data-t="update" id="nav-update" onclick="go('update')"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.4"/><path d="M20 4v7h-7"/><path d="M12 8v4l3 2"/></svg><span class="n">系统更新</span></button>
+          <button class="nav" data-t="update" id="nav-update" onclick="go('update')"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.4"/><path d="M20 4v7h-7"/><path d="M12 8v4l3 2"/></svg><span class="n">系统更新</span><span class="ubadge" id="upd_badge"></span></button>
           <div class="sgrp">AI 与运行</div>
           <button class="nav nfold" data-t="auto" onclick="go('auto')"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M4.5 4.5l2 2M17.5 17.5l2 2M3 12h3M18 12h3M4.5 19.5l2-2M17.5 6.5l2-2"/><circle cx="12" cy="12" r="3.6"/></svg><span class="n">接管自动判断</span></button>
           <button class="nav nfold" data-t="aftier" onclick="go('aftier')"><svg viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.6c0 4.3-3 8.1-7.5 9.4-4.5-1.3-7.5-5.1-7.5-9.4V6z"/><path d="M9.3 12.2l1.9 1.9 3.6-3.9"/></svg><span class="n">AI 售后权限</span></button>
@@ -1856,6 +1873,7 @@ body.bigscreen .content{overflow:hidden!important}
       <div class="skindd" id="skindd"></div>
     </header>
     <div class="content">
+      <div class="upd-global" id="upd_global" onclick="go('update')"></div>
       <div class="errbar" id="errbar"><span>刷新失败，稍后自动重试；也可手动重试</span>
         <button class="btn sm" onclick="refresh()">立即重试</button></div>
       <!-- 各页首屏骨架统一由 JS 生成（SKL_SHAPE + initSkel），见脚本里的「L3 组件层」段，
@@ -2040,14 +2058,20 @@ var ACT_LABEL={'/api/send':'发消息','/api/hq_close':'销账','/api/hist_del':
  '/api/af_tier':'AI 售后权限','/api/ai_auto':'接管自动判断',
  '/api/sync_mode':'售后联动设置','/api/complain_reply':'回复商城投诉',
  '/api/update/start':'系统更新','/api/update/rollback':'系统回滚'};
-async function api(p,body){var o={headers:{'X-Requested-With':'fetch'}};
+async function api(p,body,timeoutMs){var o={headers:{'X-Requested-With':'fetch'}};
  if(body){o.method='POST';o.headers['Content-Type']='application/json';o.body=JSON.stringify(body);}
- var r=await fetch(p,o);
- if(r.status===401){location.href='/login';throw new Error('登录已失效');}
- var j=await r.json();
- if(body&&ACT_LABEL[p]){try{opsLog(ACT_LABEL[p]+'：'+((j&&j.detail)||(j&&j.ok===false?'失败':'完成')),
-   (j&&j.ok===false)?0:1);}catch(e){}}
- return j;}
+ var tm=null;
+ if(timeoutMs&&window.AbortController){var ac=new AbortController();o.signal=ac.signal;
+  tm=setTimeout(function(){try{ac.abort();}catch(e){}},timeoutMs);}
+ try{
+  var r=await fetch(p,o);
+  if(r.status===401){location.href='/login';throw new Error('登录已失效');}
+  var j=await r.json();
+  if(body&&ACT_LABEL[p]){try{opsLog(ACT_LABEL[p]+'：'+((j&&j.detail)||(j&&j.ok===false?'失败':'完成')),
+    (j&&j.ok===false)?0:1);}catch(e){}}
+  return j;
+ }catch(e){if(e&&e.name==='AbortError')throw new Error('请求超时');throw e;}
+ finally{if(tm)clearTimeout(tm);}}
 var __tt=null;
 /* toast 支持第二个参数区分结果：'ok' 成功 / 'err' 失败 / 'wn' 提醒
    ⚠️ 以前只接收一个参数，传进来的 'err' 被忽略 → 失败和成功长得一模一样，
@@ -4413,6 +4437,28 @@ function hourChart(hourly){
   g+'<path class="chln a" d="'+path('reply')+'"/><path class="chln t" d="'+path('transfer')+'"/>'+
   dots('reply','a')+dots('transfer','t')+lab+
   '</svg></div>';}
+/* 侧栏左下角服务状态：必须在概览刷新成功/失败时都落到终态，不能永远停在「检查中…」 */
+function paintSvcFooter(sv,err){
+ var dot=document.getElementById('sdot'),txt=document.getElementById('stxt');
+ if(!dot||!txt)return;
+ if(err){
+  dot.className='dot bad';
+  txt.textContent='状态检查失败';
+  txt.title=String(err||'');
+  var sc=document.getElementById('sclock');
+  if(sc&&!__lastAt)sc.textContent='检查失败，稍后自动重试';
+  return;
+ }
+ if(!sv||typeof sv!=='object'){
+  dot.className='dot bad';txt.textContent='服务状态未知';txt.title='';return;
+ }
+ var bad=0,tot=0;
+ for(var k in sv){tot++;if(sv[k]!=='active')bad++;}
+ if(!tot){dot.className='dot bad';txt.textContent='服务状态未知';txt.title='';return;}
+ dot.className='dot'+(bad?' bad':'');
+ txt.textContent=bad?(bad+' 个服务异常'):'全部服务正常';
+ txt.title='服务 '+((tot-bad))+'/'+tot+' 正常';
+}
 function renderData(){
  var st=__d.stats||{},h=__d.health||{},sv=h.services||{};
  var bad=0,tot=0;for(var k in sv){tot++;if(sv[k]!=='active')bad++;}
@@ -4456,8 +4502,7 @@ function renderData(){
    '<div class="svc"><span>已释放会话</span><span>'+S(st.released)+' 个</span></div>'+
    '<div class="svc"><span>工具调用</span><span>'+S(st.tool_calls)+' 次</span></div>')+'</div></div>';
  document.getElementById('t-data').innerHTML=h2;
- document.getElementById('sdot').className='dot'+(bad?' bad':'');
- document.getElementById('stxt').textContent=bad?(bad+' 个服务异常'):'全部服务正常';}
+ paintSvcFooter(sv);}
 /* ---------- 会话流水：列对齐 + 搜索/筛选/排序/分页 ---------- */
 var __st={q:'',f:'',s:'',n:50,p:0};
 function stv(){
@@ -4572,8 +4617,8 @@ function render(){
   demand:(d.demands||[]).length,cplt:+d.complain_wait||0};
  for(var k in cnt){var el=document.getElementById('c-'+k);if(el)el.textContent=cnt[k];
   var dn=document.getElementById('d-'+k);if(dn)dn.style.display=cnt[k]>0?'':'none';}   // 折叠态角标红点
- // 工作域聚合角标：折叠成图标时也能看出哪个域有活
- var dc={'ops':cnt.needs+cnt.demand+cnt.acts+cnt.cplt+cnt.hanging,'ai':cnt.speech,'ins':0,'sys':0};
+ // 工作域聚合角标：折叠成图标时也能看出哪个域有活；系统更新有新版本时给「设置」域加红点
+ var dc={'ops':cnt.needs+cnt.demand+cnt.acts+cnt.cplt+cnt.hanging,'ai':cnt.speech,'ins':0,'sys':__updHas?1:0};
  for(var q in dc){var de=document.getElementById('dd-'+q);if(de)de.style.display=dc[q]>0?'':'none';}
  if(!busy('work'))renderWork();
  if(!busy('needs'))renderNeeds();
@@ -4590,6 +4635,7 @@ function render(){
  if(!busy('aftier'))renderAfTier();
  if(!busy('sync'))renderSync();
  if(!busy('model'))renderModel();
+ if(__tab==='update'){try{updPaint();}catch(e){}}
  ddScan();tipScan();}   // 页面重建后补齐下拉/Tooltip（只在有新节点时才动手）
 
 var SVC_CN={'kefu-ai.service':'AI 客服主程序','kefu-watch.service':'消息监听','kefu-panel.service':'值守台',
@@ -5038,8 +5084,10 @@ async function savePwd(){
 async function logout(){if(!await ask('需要重新输入账号密码。',{title:'确认退出登录？',ok:'退出'}))return;
  await api('/api/logout',{});location.href='/login';}
 async function loadMe(){try{__me=await api('/api/me');}catch(e){__me={};}
- /* 系统更新入口：后端按账号白名单决定可见性，前端只负责隐藏，不作为安全边界 */
- try{var u=await api('/api/update/status');updApply(u);}catch(e){}}
+ /* 系统更新入口：后端按账号白名单决定可见性，前端只负责隐藏，不作为安全边界；
+    进后台时顺带拉一次远端，有新版本则亮侧栏角标 + 全局横幅 */
+ try{var u=await api('/api/update/status?fetch=1',null,20000);updApply(u);}catch(e){}
+ updStartBg();}
 /* ---------- 模型接口：DeepSeek / 智谱 / 火山方舟 ----------
    参数写 ai/config.json（kefu_ai 每次 load_cfg 都读盘 → 热生效）。
    密钥只有掩码回传，输入框留空或保持掩码 = 不修改，不会把掩码写回文件。 */
@@ -5105,12 +5153,16 @@ async function mdlSave(id){
 
 async function loadSpeech(){try{var d=await api('/api/speech');
  __sp.items=d.items||[];spRender();}catch(e){}}
-async function refresh(){try{
- __d=await api('/api/overview');var s=await api('/api/stream');__stream=s.rows||[];__err=0;__lastAt=Date.now();render();
+var __refreshing=false;
+async function refresh(){if(__refreshing)return;__refreshing=true;try{
+ __d=await api('/api/overview',null,12000);var s=await api('/api/stream',null,12000);__stream=s.rows||[];
+ __err=0;__lastAt=Date.now();render();paintSvcFooter((__d.health||{}).services);
  if(!busy('hist'))loadHist();
  if(!busy('demand'))loadDemand();
  if(__tab==='cplt'&&!busy('cplt'))loadCplt();
-}catch(e){__err=1;document.getElementById('errbar').className='errbar on';toast('刷新失败，稍后重试');}}
+}catch(e){__err=1;document.getElementById('errbar').className='errbar on';
+ paintSvcFooter(null,(e&&e.message)||'请求失败');toast('刷新失败，稍后重试','err');
+}finally{__refreshing=false;}}
 // 自动刷新不能打断正在输入的人：某个区块里有输入框获得焦点时，跳过它的重建
 function busy(t){var el=document.getElementById('t-'+t);if(!el)return false;
  var a=document.activeElement;
@@ -6911,6 +6963,7 @@ applySkin();initSide();initSkel();uiBoot();loadMe();/* 2026-10-21：数据大屏
    但**首次进入/没记录过**时直接进大屏。 */
 go(lsGet('lastTab','big'));refresh();
 __poll=setInterval(refresh,15000);sseStart();opsOpen(lsGet('opsOpen',0)?1:0);opsPaint();
+setTimeout(function(){if(!__lastAt&&!__err){paintSvcFooter(null,'首次检查超时');}},12000);
 /* ===== AI 智能数据大屏（2026-10-21）=====
    中间中国地图：会员登录 IP → 省级归属 → 涟漪光点 + 流向中心的粒子线
    两侧：用户概况 / 交易与商品  底部：DeepSeek 基于真实统计生成的洞察 */
@@ -7480,16 +7533,47 @@ try{
  if(document.body)cbHealthStart();
  else document.addEventListener('DOMContentLoaded',cbHealthStart);
 }catch(e){}
-/* ===== 系统更新：PR 合并后在后台点按钮部署（2026-12-07）=====
-   权限：登录闸门 + 账号白名单 + 操作口令 + 手输「更新」；前端隐藏只是体验，不是安全边界。
-   日志轮询是状态真相，SSE 只做即时提醒（面板重启后 worker 仍在跑，日志继续写）。 */
-var __updTimer=null,__updSince=0,__updLog=[],__updSt=null;
+/* ===== 系统更新：PR 合并后在后台点按钮部署（2026-12-07，2026-12-26 优化）=====
+   权限：登录闸门 + 账号白名单 + 操作口令；前端隐藏只是体验，不是安全边界。
+   版本号只认仓库 RELEASE_NOTES.md（当前读本地、目标读 origin/main 对应提交），
+   有更新按提交落后数判定，不猜版本号；日志轮询是状态真相，SSE 只做即时提醒。 */
+var __updTimer=null,__updSince=0,__updLog=[],__updSt=null,__updVisible=false,__updHas=false,__updBgTimer=null;
 var UPD_STEPS=[['precheck','校验 PR'],['backup','备份'],['pull','拉取'],['verify','自检'],['restart','重启'],['health','健康检查']];
-function updHide(){var n=document.getElementById('nav-update');if(n)n.style.display='none';
- var b=document.getElementById('t-update');if(b)b.innerHTML='<div class="upd-banner bad">当前账号无权使用系统更新。</div>';}
+function updHide(){__updVisible=false;var n=document.getElementById('nav-update');if(n)n.style.display='none';
+ var b=document.getElementById('t-update');if(b)b.innerHTML='<div class="upd-banner bad">当前账号无权使用系统更新。</div>';
+ var de=document.getElementById('dd-sys');if(de)de.style.display='none';
+ updBadge(null);updGlobalPaint(null);}
+function updBadge(s){
+ var b=document.getElementById('upd_badge');if(!b)return;
+ if(s&&s.visible!==false&&s.running){b.className='ubadge on run';b.textContent='更新中';}
+ else if(s&&s.visible!==false&&s.has_update){b.className='ubadge on';b.textContent=s.latest_version||'新版本';}
+ else {b.className='ubadge';b.textContent='';}
+}
+function updGlobalPaint(s){
+ var el=document.getElementById('upd_global');if(!el)return;
+ if(!s||s.visible===false||!s.has_update||s.running||s.phase==='failed'||s.phase==='rolled_back'||s.alert){
+  el.className='upd-global';el.innerHTML='';return;}
+ el.className='upd-global on';
+ el.innerHTML='<span class="ugmsg"><b>发现新版本 '+S(s.latest_version||'（未标注版本）')+'</b>'+
+  ' · 提交 <span class="upd-mono">'+S(s.latest_sha||'—')+'</span> · '+S(s.latest_msg||'')+
+  (s.latest_at?' · '+S(s.latest_at):'')+'</span>'+
+  '<button class="btn sm pri" onclick="event.stopPropagation();go(\'update\')">查看并更新</button>';
+ el.onclick=function(){go('update');};
+}
 function updApply(s){
  if(!s||s.visible===false){updHide();return;}
- var n=document.getElementById('nav-update');if(n)n.style.display='';}
+ __updVisible=true;
+ var n=document.getElementById('nav-update');if(n)n.style.display='';
+ __updHas=!!(s.has_update&&!s.running);
+ var de=document.getElementById('dd-sys');if(de)de.style.display=__updHas?'':'none';
+ updBadge(s);updGlobalPaint(s);
+}
+function updBgTick(){
+ if(!__updVisible||__tab==='update')return;
+ api('/api/update/status?fetch=1',null,20000).then(function(s){
+  if(s&&s.visible!==false)updApply(s);}).catch(function(){});
+}
+function updStartBg(){if(__updBgTimer)return;__updBgTimer=setInterval(updBgTick,60000);}
 function updStopTimer(){if(__updTimer){clearInterval(__updTimer);__updTimer=null;}}
 function updEnsureTimer(){if(__updTimer)return;
  __updTimer=setInterval(function(){if(__tab==='update')loadUpdate();else updStopTimer();},2000);}
@@ -7506,15 +7590,23 @@ function updBanner(st){
   '<br>'+S(a.at||'')+' · '+S(a.system||'')+'<div style="margin-top:var(--s2)">'+
   '<button class="btn sm" onclick="updAck()">我已知晓，清除告警</button></div></div>';
  if(st.running)return '<div class="upd-banner warn"><b>正在更新…</b> '+S(st.phase||'')+
-  ' · PR '+S(st.pr||'—')+'<br>'+updSteps(st.phase)+'</div>';
- if(st.phase==='success')return '<div class="upd-banner ok"><b>上次更新成功</b> · '+S(st.last_detail||'')+
-  '<br>'+updSteps('health')+'</div>';
+  ' · 目标 '+S(st.to_sha||st.pr||'—')+'<br>'+updSteps(st.phase)+'</div>';
  if(st.phase==='rolled_back')return '<div class="upd-banner warn"><b>更新失败，已自动回滚</b> · '+S(st.last_detail||'')+
   '<br>备份点 '+S(st.backup_tag||'—')+'<br>'+updSteps(st.phase)+'</div>';
  if(st.phase==='failed')return '<div class="upd-banner bad"><b>更新失败且未自动恢复</b> · '+S(st.last_detail||'')+
   '<br>备份点 '+S(st.backup_tag||'—')+'<br>'+updSteps(st.phase)+'</div>';
- return '<div class="upd-banner">当前版本 '+S(st.version||st.head||'—')+' · 分支 '+S(st.branch||'—')+
-  ' · 尚未执行更新。所有改动必须先提 PR，合并后在这里点「更新」。</div>';}
+ if(st.has_update)return '<div class="upd-banner new"><b>发现新版本 '+S(st.latest_version||'（未标注版本）')+'</b>'+
+  ' · 目标提交 <span class="upd-mono">'+S(st.latest_sha||'—')+'</span> · '+S(st.latest_at||'—')+
+  '<br>'+S(st.latest_msg||'')+
+  '<div style="margin-top:var(--s2)"><button class="btn pri sm" onclick="updStart()">立即更新到最新版本</button> '+
+  '<button class="btn sm" onclick="loadUpdate(true)">重新检查</button></div></div>';
+ if(st.diverged)return '<div class="upd-banner bad"><b>本地分支与远端分叉</b> · 无法自动快进更新，请先人工处理服务器仓库。</div>';
+ if(st.check_error)return '<div class="upd-banner warn"><b>检查更新失败</b> · '+S(st.check_error)+
+  '<br>当前展示的是上次成功拉取的远端信息，可点「立即检查」重试。</div>';
+ if(st.phase==='success')return '<div class="upd-banner ok"><b>上次更新成功</b> · '+S(st.last_detail||'')+
+  '<br>'+updSteps('health')+'</div>';
+ return '<div class="upd-banner">当前版本 '+S(st.version||'未标注版本')+' · 提交 '+S(st.head||'—')+
+  ' · 已是最新（分支 '+S(st.branch||'—')+'）。所有改动必须先提 PR，合并后在这里点「更新」。</div>';}
 function renderUpdate(){
  var b=document.getElementById('t-update');if(!b)return;
  b.innerHTML='<div class="upd-wrap"><div id="upd_banner"></div>'+
@@ -7523,17 +7615,14 @@ function renderUpdate(){
     '<div id="upd_info"><div class="svc"><span>状态</span><span>读取中…</span></div></div>',
     '<button class="btn" onclick="loadUpdate(true)">刷新状态</button>')+
   '</div><div>'+
-   sc('触发更新','一键更新到 main 最新版本',
-    '<div id="upd_target"><div class="svc"><span>目标版本</span><span>读取中…</span></div></div>'+
-    '<div class="note"><span class="lab">四道闸门</span>登录账号 · 白名单 · 操作口令 · 手输「更新」。'+
-     '执行中会打备份点、拉取、语法自检、重启服务并做健康检查，失败自动回滚并告警。'+
-     '所有改动必须先提 PR 合并到 main，这里不会让你填 PR 号。</div>',
-    '<button class="btn pri" onclick="updStart()">更新到最新版本</button>'+
+   sc('检查更新','目标版本取自远端 main 最新提交的 RELEASE_NOTES.md',
+    '<div id="upd_target"><div class="svc"><span>状态</span><span>读取中…</span></div></div>',
+    '<button class="btn" onclick="loadUpdate(true)">立即检查</button>'+
+    '<button class="btn pri" id="upd_go" onclick="updStart()">更新到最新版本</button>'+
     '<button class="btn" onclick="updRollback()">回滚到上一备份</button>')+
   '</div></div>'+
-  card('升级说明','当前版本改动了什么 · 更新前先看清',
-    '<div id="upd_release"><div class="svc"><span>状态</span><span>读取中…</span></div></div>',
-    '')+
+  card('升级说明','当前版本改动了什么 · 目标版本将带来什么',
+    '<div id="upd_release"><div class="svc"><span>状态</span><span>读取中…</span></div></div>')+
   card('执行日志','每 2 秒刷新；更新重启面板后仍可继续查看',
     '<div class="upd-log" id="upd_log"></div>')+
   '</div>';
@@ -7541,26 +7630,66 @@ function renderUpdate(){
 function updPaint(){
  var st=__updSt||{},banner=document.getElementById('upd_banner');
  if(banner)banner.innerHTML=updBanner(st);
+ var sv=(__d&&__d.health&&__d.health.services)||null;
  var info=document.getElementById('upd_info');
- if(info)info.innerHTML=
-  '<div class="svc"><span>系统</span><span>'+S(st.system||'—')+'</span></div>'+
-  '<div class="svc"><span>版本</span><span>'+S(st.version||st.head||'—')+'</span></div>'+
-  '<div class="svc"><span>分支 / 提交</span><span>'+S(st.branch||'—')+' · '+S(st.head||'—')+'</span></div>'+
-  '<div class="svc"><span>代码状态</span><span>'+(st.dirty?pill('有未提交改动','wn'):pill('干净','ok'))+'</span></div>'+
-  '<div class="svc"><span>备份点</span><span>'+S(st.backup_tag||'—')+'</span></div>'+
-  '<div class="svc"><span>最近一次</span><span>'+S((st.ended_at||'—')+' '+(st.last_detail||''))+'</span></div>';
+ if(info){
+  var svcHtml='';
+  if(sv&&typeof sv==='object'){
+   var keys=Object.keys(sv),bad=0;
+   keys.forEach(function(k){if(sv[k]!=='active')bad++;});
+   svcHtml='<div class="svc"><span>服务运行状态</span><span>'+
+    (bad?pill(bad+' 个异常','dn'):pill('全部正常（'+keys.length+'/'+keys.length+'）','ok'))+'</span></div>'+
+    keys.map(function(k){var ok=sv[k]==='active';
+     return '<div class="svc sub"><span>· '+S(SVC_CN[k]||k)+'</span><span>'+pill(ST_CN[sv[k]]||sv[k]||'未知',ok?'ok':'dn')+'</span></div>';}).join('');
+  }else svcHtml='<div class="svc"><span>服务运行状态</span><span>'+pill('读取中…','')+'</span></div>';
+  info.innerHTML=
+   '<div class="svc"><span>当前版本</span><span class="upd-mono">'+S(st.version||'未标注版本')+'</span></div>'+
+   '<div class="svc"><span>发布时间</span><span class="upd-mono">'+S(st.head_at||'—')+'</span></div>'+
+   '<div class="svc wrap"><span>当前提交</span><span><span class="upd-mono">'+S(st.head||'—')+'</span>'+(st.head_msg?' · '+S(st.head_msg):'')+'</span></div>'+
+   '<div class="svc"><span>代码状态</span><span>'+(st.dirty?pill('有未提交改动','wn'):pill('干净','ok'))+'</span></div>'+
+   '<div class="svc"><span>备份点</span><span class="upd-mono">'+S(st.backup_tag||'—')+'</span></div>'+
+   '<div class="svc wrap"><span>最近一次</span><span>'+S((st.ended_at||'—')+' '+(st.last_detail||''))+'</span></div>'+
+   svcHtml;
+ }
  var tgt=document.getElementById('upd_target');
- if(tgt)tgt.innerHTML=
-  '<div class="svc"><span>目标版本</span><span>'+S(st.latest_sha||'—')+'</span></div>'+
-  '<div class="svc"><span>最新提交</span><span>'+S(st.latest_msg||'—')+'</span></div>'+
-  '<div class="svc"><span>当前版本</span><span>'+S(st.version||st.head||'—')+'</span></div>'+
-  ((st.latest_sha&&st.latest_sha===st.head)?pill('已是最新','ok'):pill('有更新可部署','wn'));
+ if(tgt){
+  var res='';
+  if(st.running)res=pill('更新进行中','wn');
+  else if(st.diverged)res=pill('本地与远端分叉','dn');
+  else if(st.has_update)res=pill('有新版本可更新'+(st.behind?('（落后 '+st.behind+' 个提交）'):''),'wn');
+  else if(st.check_error)res=pill('检查失败','dn');
+  else if(st.latest_sha&&st.head&&st.latest_sha===st.head)res=pill('已是最新','ok');
+  else res=pill('状态未知','');
+  var verNote='';
+  if(st.latest_version&&st.version&&st.latest_version===st.version&&st.has_update)verNote=' '+pill('同版本号，有新提交','wn');
+  tgt.innerHTML=
+   '<div class="svc"><span>当前版本</span><span class="upd-mono">'+S(st.version||'未标注版本')+'</span></div>'+
+   '<div class="svc"><span>目标版本</span><span><span class="upd-mono">'+S(st.latest_version||'未标注版本')+'</span>'+verNote+'</span></div>'+
+   '<div class="svc wrap"><span>最新提交</span><span><span class="upd-mono">'+S(st.latest_sha||'—')+'</span>'+(st.latest_msg?' · '+S(st.latest_msg):'')+'</span></div>'+
+   '<div class="svc"><span>提交时间</span><span class="upd-mono">'+S(st.latest_at||'—')+'</span></div>'+
+   '<div class="svc"><span>检查结果</span><span>'+res+'</span></div>'+
+   '<div class="svc wrap"><span>上次检查</span><span>'+S(st.checked_at||'—')+(st.check_error?' · '+S(st.check_error):'')+'</span></div>';
+ }
+ var goBtn=document.getElementById('upd_go');
+ if(goBtn){
+  var can=!!st.has_update&&!st.running&&!st.diverged;
+  goBtn.disabled=!can;
+  goBtn.textContent=st.running?'更新进行中…':(st.has_update?'更新到最新版本':'已是最新版本');
+ }
  var rel=document.getElementById('upd_release');
  if(rel){
   var notes=(st.release_notes||[]);
-  rel.innerHTML='<div class="svc"><span>版本</span><span>'+S(st.version||'—')+'</span></div>'+
+  var h='<div class="svc"><span>当前版本</span><span class="upd-mono">'+S(st.version||'未标注版本')+'</span></div>'+
    (notes.length?notes.map(function(x){return '<div class="note">· '+S(x)+'</div>';}).join('')
-    :'<div class="note">暂无升级说明（RELEASE_NOTES.md 未配置）</div>');}
+    :'<div class="note">暂无当前版本升级说明（RELEASE_NOTES.md 未配置）</div>');
+  if(st.has_update){
+   var lnotes=(st.latest_notes||[]);
+   h+='<div class="svc" style="margin-top:var(--s3)"><span>目标版本</span><span class="upd-mono">'+S(st.latest_version||'未标注版本')+'</span></div>'+
+    (lnotes.length?lnotes.map(function(x){return '<div class="note">· '+S(x)+'</div>';}).join('')
+     :'<div class="note">目标提交未附带 RELEASE_NOTES.md 升级说明</div>');
+  }
+  rel.innerHTML=h;
+ }
  var log=document.getElementById('upd_log');
  if(log){
   log.innerHTML=__updLog.length?__updLog.map(function(r){
@@ -7572,7 +7701,7 @@ function updPaint(){
 async function loadUpdate(reset){
  if(reset){__updSince=0;__updLog=[];}
  try{
-  var r=await api('/api/update/log?since='+__updSince);
+  var r=await api('/api/update/log?since='+__updSince+(reset?'&fetch=1':''),null,20000);
   if(!r||r.visible===false){updHide();return;}
   updApply(r.status);
   __updSt=r.status||{};
@@ -7583,21 +7712,18 @@ async function loadUpdate(reset){
    if(__updLog.length>200)__updLog=__updLog.slice(-200);}
   updPaint();
   if(__updSt.running)updEnsureTimer();else updStopTimer();
- }catch(e){updStopTimer();}}
+ }catch(e){
+  updStopTimer();
+  var b=document.getElementById('upd_banner');
+  if(b&&!__updSt)b.innerHTML='<div class="upd-banner bad">读取更新状态失败：'+S((e&&e.message)||'请求超时')+'，请点「立即检查」重试。</div>';
+ }}
 function updOnEvent(){if(__tab==='update')loadUpdate(true);}
 async function updStart(){
- var st=__updSt||{},target=st.latest_sha||'远端最新';
- var a=await ask('将更新值守台到 '+target+'：\n\n'+
-  '① 校验目标是 main 上的 PR 合并提交\n'+
-  '② 打备份点 → 拉取 → 语法自检 → 重启服务 → 健康检查\n'+
-  '③ 任一步失败自动回滚到备份点并告警\n\n'+
-  '确认当前没有未提交改动？',
-  {danger:1,title:'确认执行系统更新？',ok:'我已确认，继续'});
- if(!a)return;
- var t=await askText('',{title:'最后一道闸门',sub:'请输入「更新」两个字确认部署。输错或留空都会取消。',ph:'更新',ok:'执行更新'});
- if(t==null||String(t).trim()!=='更新'){toast('已取消（未输入「更新」）');return;}
+ var st=__updSt||{};
+ if(st.running){toast('已有更新任务正在执行，请等它结束','wn');return;}
+ if(!st.has_update&&!st.check_error&&!st.diverged&&st.latest_sha){toast('当前已是最新版本','ok');return;}
  var op=await opGate('系统更新');if(!op)return;
- var r=await api('/api/update/start',{pr:'',confirm:'更新',ops_pass:op});
+ var r=await api('/api/update/start',{pr:'',confirm:'更新',ops_pass:op},20000);
  toast((r&&r.detail)||'',(r&&r.ok)?'ok':'err');
  loadUpdate(true);}
 async function updRollback(){
@@ -7606,8 +7732,8 @@ async function updRollback(){
   {danger:1,title:'确认回滚？',ok:'确认回滚'});
  if(!a)return;
  var op=await opGate('系统回滚');if(!op)return;
- var r=await api('/api/update/rollback',{ops_pass:op});
+ var r=await api('/api/update/rollback',{ops_pass:op},20000);
  toast((r&&r.detail)||'',(r&&r.ok)?'ok':'err');
  loadUpdate(true);}
-async function updAck(){await api('/api/update/ack',{});loadUpdate(true);}
+async function updAck(){await api('/api/update/ack',{},12000);loadUpdate(true);}
 </script></body></html>
