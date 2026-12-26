@@ -166,53 +166,62 @@ try:
 
     # 3.5c) 关键场景：线上跑 v5.3、上游发布 v5.4 时必须能发现并给出完整提示信息
     #       旧逻辑只看本地缓存的 origin/*，没人 fetch 时上游 v5.4 永远不显示。
-    st0 = U.status()
-    assert st0["has_update"] is False and st0["behind"] == 0, st0
-    pusher = os.path.join(TMP, "pusher")
-    g(["clone", "-q", ORIGIN, pusher], cwd=TMP)
-    g(["config", "user.name", "test"], cwd=pusher)
-    g(["config", "user.email", "test@example.com"], cwd=pusher)
-    with open(os.path.join(pusher, "RELEASE_NOTES.md"), "w", encoding="utf-8") as f:
-        f.write("## v5.4\n- 目标版本 v5.4 测试\n")
-    g(["add", "RELEASE_NOTES.md"], cwd=pusher)
-    g(["commit", "-qm", "docs: release v5.4"], cwd=pusher)
-    g(["push", "-q", "origin", "master"], cwd=pusher)
-    # 还没 fetch：本地缓存的 origin/master 仍是旧的 → 旧行为会完全看不到 v5.4
-    stale = U.status()
-    assert stale["has_update"] is False and stale["latest_version"] == "", stale
-    # ?fetch=1（前端后台轮询/进入更新页会带）→ 发现 v5.4，版本号/短哈希/说明/时间齐全
-    U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
-    fresh = U.status(fetch_remote=True)
-    print("v5.3 -> v5.4:", fresh["version"], "->", fresh["latest_version"],
-          fresh["latest_sha"], "behind", fresh["behind"])
-    assert fresh["version"] == ver and ver.startswith("v5."), fresh
-    assert fresh["has_update"] is True and fresh["behind"] == 1 and fresh["ahead"] == 0, fresh
-    assert fresh["latest_version"] == "v5.4" and fresh["version_cmp"] == 1, fresh
-    assert fresh["latest_notes"] == ["目标版本 v5.4 测试"], fresh
-    assert fresh["latest_sha"] == g(["rev-parse", "--short", "origin/master"]), fresh
-    assert fresh["latest_msg"] == "docs: release v5.4" and fresh["latest_at"], fresh
-    assert fresh["check_error"] == "", fresh
-    assert fresh["head_at"] and fresh["head_msg"], fresh
-    # 没有 RELEASE_NOTES.md 的提交 → 目标版本为空，绝不编造
-    assert U._release_at(REPO, "HEAD") == ("", [])
-
-    # fetch 节流：同一窗口内只真正 fetch 一次；失败结果在窗口内保持一致
-    old_git, old_last, old_err = U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR
-    calls = []
+    #       这里用临时发布说明固定「本地 v5.3」，避免仓库升版后测试失去意义。
+    old_release_file = U.RELEASE_FILE
+    local_notes = os.path.join(TMP, "RELEASE_NOTES_local.md")
+    with open(local_notes, "w", encoding="utf-8") as f:
+        f.write("## v5.3\n- 本地版本 v5.3 测试\n")
+    U.RELEASE_FILE = local_notes
     try:
-        U._git = lambda repo, *a, **kw: (calls.append(a), (0, ""))[1]
+        st0 = U.status()
+        assert st0["version"] == "v5.3" and st0["has_update"] is False and st0["behind"] == 0, st0
+        pusher = os.path.join(TMP, "pusher")
+        g(["clone", "-q", ORIGIN, pusher], cwd=TMP)
+        g(["config", "user.name", "test"], cwd=pusher)
+        g(["config", "user.email", "test@example.com"], cwd=pusher)
+        with open(os.path.join(pusher, "RELEASE_NOTES.md"), "w", encoding="utf-8") as f:
+            f.write("## v5.4\n- 目标版本 v5.4 测试\n")
+        g(["add", "RELEASE_NOTES.md"], cwd=pusher)
+        g(["commit", "-qm", "docs: release v5.4"], cwd=pusher)
+        g(["push", "-q", "origin", "master"], cwd=pusher)
+        # 还没 fetch：本地缓存的 origin/master 仍是旧的 → 旧行为会完全看不到 v5.4
+        stale = U.status()
+        assert stale["has_update"] is False and stale["latest_version"] == "", stale
+        # ?fetch=1（前端后台轮询/进入更新页会带）→ 发现 v5.4，版本号/短哈希/说明/时间齐全
         U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
-        assert U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"}) == ""
-        assert U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"}) == ""
-        assert len(calls) == 1 and calls[0][:3] == ("fetch", "origin", "master"), calls
-        assert U._release_at(REPO, "origin/master")[0] == "v5.4"
-        U._LAST_FETCH_AT = 0.0
-        U._git = lambda repo, *a, **kw: (125, "boom")
-        err = U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"})
-        assert err.startswith("拉取远端失败"), err
-        assert U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"}) == err
+        fresh = U.status(fetch_remote=True)
+        print("v5.3 -> v5.4:", fresh["version"], "->", fresh["latest_version"],
+              fresh["latest_sha"], "behind", fresh["behind"])
+        assert fresh["version"] == "v5.3", fresh
+        assert fresh["has_update"] is True and fresh["behind"] == 1 and fresh["ahead"] == 0, fresh
+        assert fresh["latest_version"] == "v5.4" and fresh["version_cmp"] == 1, fresh
+        assert fresh["latest_notes"] == ["目标版本 v5.4 测试"], fresh
+        assert fresh["latest_sha"] == g(["rev-parse", "--short", "origin/master"]), fresh
+        assert fresh["latest_msg"] == "docs: release v5.4" and fresh["latest_at"], fresh
+        assert fresh["check_error"] == "", fresh
+        assert fresh["head_at"] and fresh["head_msg"], fresh
+        # 没有 RELEASE_NOTES.md 的提交 → 目标版本为空，绝不编造
+        assert U._release_at(REPO, "HEAD") == ("", [])
+
+        # fetch 节流：同一窗口内只真正 fetch 一次；失败结果在窗口内保持一致
+        old_git, old_last, old_err = U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR
+        calls = []
+        try:
+            U._git = lambda repo, *a, **kw: (calls.append(a), (0, ""))[1]
+            U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
+            assert U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"}) == ""
+            assert U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"}) == ""
+            assert len(calls) == 1 and calls[0][:3] == ("fetch", "origin", "master"), calls
+            assert U._release_at(REPO, "origin/master")[0] == "v5.4"
+            U._LAST_FETCH_AT = 0.0
+            U._git = lambda repo, *a, **kw: (125, "boom")
+            err = U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"})
+            assert err.startswith("拉取远端失败"), err
+            assert U._fetch_remote({"repo_dir": REPO, "remote": "origin", "branch": "master"}) == err
+        finally:
+            U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR = old_git, old_last, old_err
     finally:
-        U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR = old_git, old_last, old_err
+        U.RELEASE_FILE = old_release_file
 
     # 本地快进后恢复「已是最新」；本地领先也不得误报有更新
     g(["merge", "--ff-only", "-q", "origin/master"])
