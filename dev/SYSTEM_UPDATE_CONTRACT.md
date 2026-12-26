@@ -1,5 +1,7 @@
-# 系统更新按钮 · 两系统统一契约（2026-12-07）
+# 系统更新按钮 · 两系统统一契约（2026-12-07，2026-12-26 修订）
 
+> 2026-12-26 修订：更新改为**单次点击**（保留操作口令，去掉两步确认弹窗）；版本号严格校验、目标版本只认远端提交里的 `RELEASE_NOTES.md`；`/api/update/status` 增加目标版本/提交时间/落后提交数等字段；支持 `?fetch=1` 按需拉取远端。
+>
 > 值守台侧已实现（`panel_update.py` + 设置页「系统更新」）。
 > cpay 侧由另一窗口实现，**必须按本契约落地**，否则两边的行为、字段、回滚口径会漂移。
 
@@ -25,7 +27,7 @@
 | 登录闸门 | 面板登录 Cookie / API Basic（`_guard`） | cpay 现有 admin 登录会话 |
 | 账号白名单 | `state/system_update.json` 的 `allowed_users`；空数组 = 所有已登录管理员 | 同名字段，语义一致 |
 | 第二因子 | 操作口令 `ops_gate`（未设置则一律拒绝） | cpay 现有 admin 二次认证 / 操作口令；不能直接复用登录密码 |
-| 显式确认 | 弹窗警告 + 手输「更新」二字 | 同样两步，文案可本地化但必须手输确认 |
+| 显式确认 | **单次点击**：点「更新到最新版本」→ 输操作口令 → 立即执行；前端自动携带 `confirm:"更新"` 令牌，后端仍校验该令牌（缺令牌拒绝） | 同样单次点击 + 操作口令；后端保留等价确认令牌校验 |
 | 前端隐藏 | `/api/update/status.visible=false` 时隐藏导航；**只是体验，不是安全边界** | 同样由后端返回 `visible`，前端照做 |
 
 > 并发约束：同一系统同时只允许一个更新任务；第二个请求直接拒绝并提示「已有更新任务正在执行」。
@@ -36,13 +38,22 @@
 
 | 方法 | 路径 | 入参 | 返回 |
 |---|---|---|---|
-| GET | `/api/update/status` | — | `status` 对象（见下） |
-| GET | `/api/update/log?since=<id>` | 增量日志 id | `{items:[log], status:{...}}` |
-| POST | `/api/update/start` | `{pr, confirm:"更新", ops_pass}` | `{ok, detail}` |
+| GET | `/api/update/status[?fetch=1]` | `fetch=1` 时先拉取远端（带锁 + 5 秒节流；更新进行中跳过） | `status` 对象（见下） |
+| GET | `/api/update/log?since=<id>[&fetch=1]` | 增量日志 id；`fetch=1` 同 status | `{items:[log], status:{...}}` |
+| POST | `/api/update/start` | `{pr, confirm:"更新", ops_pass}`（`pr` 可留空 = 更新到 main 最新；`confirm` 由前端单次点击自动携带） | `{ok, detail}` |
 | POST | `/api/update/rollback` | `{ops_pass}` | `{ok, detail}` |
 | POST | `/api/update/ack` | `{}` | `{ok}` |
 
-`status` 字段：`visible, enabled, system, branch, head, dirty, phase, running, action, pr, operator, backup_tag, from_sha, to_sha, started_at, ended_at, last_ok, last_detail, alert`。
+`status` 字段（旧字段保留）：
+`visible, enabled, system, branch, head, dirty, phase, running, action, pr, operator, backup_tag, from_sha, to_sha, started_at, ended_at, last_ok, last_detail, alert`；
+2026-12-26 新增：`head_full, head_msg, head_at, latest_full, latest_at, latest_version, latest_notes, behind, ahead, has_update, diverged, version_cmp, check_error, checked_at`。
+
+版本与「有更新」判定口径（两系统一致）：
+- **版本号只来自仓库文件**：当前版本读本地 `RELEASE_NOTES.md` 顶部 `## ` 标题（读不到回退 `HEAD` 提交内文件）；目标版本只读远端分支对应提交里的 `RELEASE_NOTES.md`。标题必须严格匹配 `^v?\d+(\.\d+)*$`，否则视为「未标注版本」，**绝不显示仓库里不存在的版本号**。
+- 版本比较按数字段（`v5.10 > v5.9`，`v5.3 == 5.3.0`），仅用于展示提示；`version_cmp` 为 `-1/0/1` 或 `null`。
+- `has_update` 按提交图判定：`behind > 0 且 ahead == 0`（本地严格落后远端）；本地领先或同提交不提示，分叉（`behind>0 且 ahead>0`）置 `diverged=true` 并提示人工处理。
+- `latest_version` 与 `version` 相同但 `has_update=true`（同版本号有新提交）时，页面标注「同版本号，有新提交」。
+- API 响应统一 `Cache-Control: no-store`，避免浏览器缓存旧版本号。
 
 `log` 行字段：`id, at, step, level(info/warn/err), text`（文本必须脱敏，禁止口令/token/卡密）。
 
@@ -58,7 +69,10 @@
 - 值守台 worker 通过 `systemd-run` 启动独立 transient unit（`kefu-update-<jid>.service`，`--collect`），与 `kefu-panel.service` 不在同一 cgroup，重启面板不会连带终止 worker；stdout/stderr 追加到 `state/system_update_worker.err`。仅本地/非 systemd 测试可显式设置 `KEFU_UPDATE_WORKER_MODE=direct`，线上缺 `systemd-run` 时直接报错，绝不回退到旧启动方式。
 - 兼容旧 worker 首次更新：若旧 worker 在重启 `kefu-panel` 时被 systemd 终止，新面板 `status()` 发现 `running=true` 但 PID 不存在时，仅在 `phase in (restart, health)`、当前 HEAD 已匹配 `to_sha`、health_url 正常且配置服务 active 时，自动写 `phase=success` 并记 health 日志；重启后 `RECOVER_GRACE_SEC=90` 秒宽限期内不写 failed，等其它服务起来后再确认。
 - 前端在更新页每 **2 秒**轮询 `/api/update/log?since=`，用 `id` 增量追加；SSE 收到 `kind=update` 事件时立即刷新一次。轮询是状态真相，SSE 只是提醒。
-- UI 固定四块：① 状态横幅（当前阶段/成功/失败/告警）② 六步步骤条 ③ 版本与备份信息 ④ 实时日志窗（自动滚到底）。
+- 进入更新页 / 点「立即检查」时带 `fetch=1` 拉一次远端；登录后每 **60 秒**后台检查一次（`/api/update/status?fetch=1`），有新版时亮侧栏「系统更新」角标（目标版本号）与页面顶部全局横幅，无新版时两者都不显示。
+- UI 五块：① 状态横幅（有新版本 / 更新中 / 成功 / 失败 / 回滚 / 告警）② 「当前版本与服务」：当前版本、发布时间（HEAD 提交时间）、当前提交（短哈希 + 说明）、代码状态、备份点、最近一次 + 各服务运行状态（读 `/api/overview` 的 `health.services`）③ 「检查更新」：当前版本 → 目标版本、最新提交（短哈希 + 说明）、提交时间、检查结果（已是最新 / 有新版本（落后 N 个提交）/ 分叉 / 检查失败）、上次检查时间与错误 ④ 升级说明（当前版本 + 目标版本）⑤ 实时日志窗（自动滚到底）。
+- 更新按钮单次点击即执行（操作口令弹窗验证后直接请求 `/api/update/start`），执行中展示六步步骤条与进度，失败/回滚横幅与告警保留；「回滚到上一备份」仍保留确认弹窗。
+- 侧栏左下角服务状态必须有终态：`/api/overview` 成功 → 「全部服务正常」或「N 个服务异常」；请求失败/超时（前端 12 秒 `AbortController` 超时）→ 「状态检查失败」；不得永远停在「检查中…」。
 - 日志落盘 `state/system_update.log`（JSONL，保留最近 500 条，权限 600）；worker 崩溃输出落 `state/system_update_worker.err`。
 - 操作回执同时写各自现有的审计链路（值守台 `sse_publish("op")`；cpay 用 `audit_log()`），记录 `update_start / update_rollback / update_alert` + 操作人 + PR。
 
@@ -109,8 +123,8 @@
 
 - [ ] 后台菜单加「系统更新」，只对该系统 admin 可见；前台/收银台无入口。
 - [ ] 后端实现上表 5 个接口，字段名与 `phase` 取值完全一致。
-- [ ] 第二因子 + 手输「更新」+ PR 校验（merge commit / 已在远端分支）。
-- [ ] 独立 worker 进程；步骤条、状态横幅、实时日志窗与值守台同结构。
+- [ ] 操作口令 + 单次点击（自动携带确认令牌，后端校验）+ PR 校验（merge commit / 已在远端分支）。
+- [ ] 独立 worker 进程；步骤条、状态横幅、实时日志窗、当前版本与服务 / 检查更新 / 升级说明与值守台同结构；版本号严格校验、目标版本只认远端提交文件。
 - [ ] 备份点 `bak_upd_<时间戳>`；失败自动回滚；回滚失败写 alert + webhook。
 - [ ] 用 cpay 自己的 `audit_log()` 留痕；日志脱敏。
 - [ ] 上线后两边各跑一次「正常 PR 更新」+「坏提交自动回滚」演练。

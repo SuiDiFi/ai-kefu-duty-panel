@@ -20,6 +20,7 @@ import re
 import subprocess
 import shutil
 import sys
+import threading
 import time
 import urllib.request
 
@@ -35,6 +36,10 @@ LOG_MAX = 500
 # auto = 用 systemd-run 独立 transient unit（线上）；direct 仅本地/非 systemd 测试显式使用
 WORKER_MODE = os.environ.get("KEFU_UPDATE_WORKER_MODE", "auto").strip().lower()
 RECOVER_GRACE_SEC = 90
+_VER_RE = re.compile(r"^v?(\d+(?:\.\d+)*)$", re.I)
+_FETCH_LOCK = threading.Lock()
+_LAST_FETCH_AT = 0.0
+FETCH_MIN_INTERVAL = 5
 PHASES = ("idle", "precheck", "backup", "pull", "verify", "restart",
           "health", "success", "rollback", "rolled_back", "failed")
 
@@ -165,7 +170,7 @@ def _cmd(args, cwd=None, timeout=120):
     try:
         p = subprocess.run(list(args), cwd=cwd or BASE, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, timeout=timeout)
+                           encoding="utf-8", errors="replace", timeout=timeout)
         return p.returncode, _clean(p.stdout)
     except subprocess.TimeoutExpired:
         return 124, "命令超时（%ss）" % timeout
@@ -175,6 +180,22 @@ def _cmd(args, cwd=None, timeout=120):
 
 def _git(repo, *args, timeout=90):
     return _cmd(["git"] + list(args), cwd=repo, timeout=timeout)
+
+
+def _git_raw(repo, *args, timeout=60):
+    """同 _git，但不做 _clean 截断/脱敏——用于读取完整 RELEASE_NOTES 等文件内容。"""
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["LC_ALL"] = "C"
+    try:
+        p = subprocess.run(["git"] + list(args), cwd=repo, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           encoding="utf-8", errors="replace", timeout=timeout)
+        return p.returncode, (p.stdout or "")
+    except subprocess.TimeoutExpired:
+        return 124, ""
+    except Exception as e:
+        return 125, str(e)
 
 
 def _alive(pid):
@@ -219,21 +240,40 @@ def _resolve_pr(repo, pr, remote, branch):
     return True, "已校验 PR 合并提交", sha[:12]
 
 
-def _release():
-    """读 RELEASE_NOTES.md 顶部一段：返回 (版本号, 升级说明行列表)。读不到返回空。"""
+def _parse_version(text):
+    """严格解析版本号（v5.3 / 5.3.1）；不合法返回 None，绝不把任意标题当版本。"""
+    m = _VER_RE.match(str(text or "").strip())
+    if not m:
+        return None
     try:
-        with open(RELEASE_FILE, encoding="utf-8") as f:
-            lines = f.read().splitlines()
+        return tuple(int(x) for x in m.group(1).split("."))
     except Exception:
-        return "", []
+        return None
+
+
+def _cmp_version(a, b):
+    """按数字段比较版本号；任一方不合法返回 None。返回 -1/0/1。"""
+    ta, tb = _parse_version(a), _parse_version(b)
+    if ta is None or tb is None:
+        return None
+    n = max(len(ta), len(tb))
+    ta = ta + (0,) * (n - len(ta))
+    tb = tb + (0,) * (n - len(tb))
+    return (ta > tb) - (ta < tb)
+
+
+def _release_text(text):
+    """解析 RELEASE_NOTES 文本顶部一段：返回 (版本号, 升级说明行列表)。"""
     title, notes = "", []
     started = False
-    for line in lines:
+    for line in str(text or "").splitlines():
         s = line.strip()
         if s.startswith("## "):
             if started:
                 break
-            title = s[3:].strip()
+            raw = s[3:].strip()
+            # 版本号必须符合 vX.Y[.Z]；不符合的标题不显示为版本号
+            title = raw if _parse_version(raw) is not None else ""
             started = True
             continue
         if started and s.startswith("- "):
@@ -242,6 +282,54 @@ def _release():
             # 段落正文里的非列表行也收进来（说明可能不是列表）
             notes.append(s)
     return title, notes[:8]
+
+
+def _release():
+    """读本地 RELEASE_NOTES.md 顶部一段：返回 (版本号, 升级说明行列表)。读不到返回空。"""
+    try:
+        with open(RELEASE_FILE, encoding="utf-8") as f:
+            return _release_text(f.read())
+    except Exception:
+        return "", []
+
+
+def _release_at(repo, rev):
+    """从指定提交（如 origin/main）读取 RELEASE_NOTES.md；目标版本只认仓库真实内容。"""
+    for path in ("dev/RELEASE_NOTES.md", "RELEASE_NOTES.md"):
+        rc, out = _git_raw(repo, "show", "%s:%s" % (rev, path), timeout=20)
+        if rc == 0 and out.strip():
+            return _release_text(out)
+    return "", []
+
+
+def _fmt_git_time(s):
+    """'2026-12-25 22:42:41 +0800' -> '2026-12-25 22:42:41'。"""
+    parts = str(s or "").strip().split()
+    if len(parts) >= 2:
+        return " ".join(parts[:2])
+    return parts[0] if parts else ""
+
+
+def _fetch_remote(cfg):
+    """按需 fetch 远端（带锁 + 节流），返回错误文本或空串。"""
+    global _LAST_FETCH_AT
+    now = time.time()
+    if now - _LAST_FETCH_AT < FETCH_MIN_INTERVAL:
+        return ""
+    if not _FETCH_LOCK.acquire(False):
+        return ""
+    try:
+        if time.time() - _LAST_FETCH_AT < FETCH_MIN_INTERVAL:
+            return ""
+        repo = cfg.get("repo_dir") or BASE
+        rc, out = _git(repo, "fetch", cfg.get("remote") or "origin",
+                       cfg.get("branch") or "main", timeout=10)
+        _LAST_FETCH_AT = time.time()
+        if rc != 0:
+            return "拉取远端失败：" + _clean(out)[:200]
+        return ""
+    finally:
+        _FETCH_LOCK.release()
 
 
 def visible(user=None, admin_user=""):
@@ -300,7 +388,7 @@ def _recover_dead_worker(st, cfg):
     return "", age <= RECOVER_GRACE_SEC
 
 
-def status(user=None, admin_user=""):
+def status(user=None, admin_user="", fetch_remote=False):
     cfg = _cfg()
     st = _state()
     if st.get("running") and st.get("pid") and not _alive(st["pid"]):
@@ -315,23 +403,58 @@ def status(user=None, admin_user=""):
             st["phase"] = "failed"
             st["last_detail"] = "更新进程意外退出，请查看日志并人工确认"
             _write(STATE_FILE, st)
-    head, dirty = "", False
-    version, release_notes = _release()
     repo = cfg.get("repo_dir") or BASE
-    # 远端最新版本（供前端「一键更新」展示目标，不要求用户填 PR 号）
-    latest_sha, latest_msg = "", ""
-    rc, out = _git(repo, "rev-parse", "--short",
-                   (cfg.get("remote") or "origin") + "/" + (cfg.get("branch") or "main"),
-                   timeout=15)
-    if rc == 0:
-        latest_sha = out.strip().splitlines()[-1] if out.strip() else ""
-    if latest_sha:
-        rc, out = _git(repo, "log", "-1", "--format=%s", latest_sha, timeout=15)
-        if rc == 0:
-            latest_msg = out.strip().splitlines()[0] if out.strip() else ""
+    remote_ref = (cfg.get("remote") or "origin") + "/" + (cfg.get("branch") or "main")
+    check_error = ""
+    if fetch_remote and not st.get("running"):
+        check_error = _fetch_remote(cfg)
+    # 当前版本：读本地 RELEASE_NOTES.md；读不到时回退到 HEAD 提交里的文件
+    version, release_notes = _release()
+    if not version:
+        version, release_notes = _release_at(repo, "HEAD")
+    head, head_full, head_msg, head_at = "", "", "", ""
     rc, out = _git(repo, "rev-parse", "--short", "HEAD", timeout=15)
-    if rc == 0:
-        head = out.strip().splitlines()[-1] if out.strip() else ""
+    if rc == 0 and out.strip():
+        head = out.strip().splitlines()[-1].strip()
+    rc, out = _git(repo, "rev-parse", "HEAD", timeout=15)
+    if rc == 0 and out.strip():
+        head_full = out.strip().splitlines()[-1].strip()
+    rc, out = _git(repo, "log", "-1", "--format=%s%n%ci", "HEAD", timeout=15)
+    if rc == 0 and out.strip():
+        lines = out.strip().splitlines()
+        head_msg = lines[0].strip() if lines else ""
+        head_at = _fmt_git_time(lines[1]) if len(lines) > 1 else ""
+    # 远端最新提交（供前端「检查更新 / 一键更新」展示目标）
+    latest_sha, latest_full, latest_msg, latest_at = "", "", "", ""
+    rc, out = _git(repo, "rev-parse", "--short", remote_ref, timeout=15)
+    if rc == 0 and out.strip():
+        latest_sha = out.strip().splitlines()[-1].strip()
+    rc, out = _git(repo, "rev-parse", remote_ref, timeout=15)
+    if rc == 0 and out.strip():
+        latest_full = out.strip().splitlines()[-1].strip()
+    if latest_full:
+        rc, out = _git(repo, "log", "-1", "--format=%s%n%ci", latest_full, timeout=15)
+        if rc == 0 and out.strip():
+            lines = out.strip().splitlines()
+            latest_msg = lines[0].strip() if lines else ""
+            latest_at = _fmt_git_time(lines[1]) if len(lines) > 1 else ""
+    # 目标版本只从 origin/main 对应提交的 RELEASE_NOTES.md 读取，绝不猜版本号
+    latest_version, latest_notes = _release_at(repo, remote_ref) if latest_full else ("", [])
+    # 有更新按提交图判定：本地严格落后于远端才提示（本地领先/分叉不误报）
+    ahead, behind = 0, 0
+    if head_full and latest_full:
+        rc, out = _git(repo, "rev-list", "--left-right", "--count",
+                       "HEAD..." + remote_ref, timeout=15)
+        if rc == 0 and out.strip():
+            parts = out.strip().split()
+            if len(parts) >= 2:
+                try:
+                    ahead, behind = int(parts[0]), int(parts[1])
+                except Exception:
+                    ahead, behind = 0, 0
+    has_update = bool(latest_full and head_full and behind > 0 and ahead == 0)
+    diverged = bool(behind > 0 and ahead > 0)
+    version_cmp = _cmp_version(latest_version, version) if (latest_version and version) else None
     rc, out = _git(repo, "status", "--porcelain", "--untracked-files=no", timeout=15)
     dirty = bool(out.strip()) if rc == 0 else True
     return {
@@ -339,9 +462,16 @@ def status(user=None, admin_user=""):
         "enabled": bool(cfg.get("enabled")),
         "system": cfg.get("system") or "kefu_panel",
         "branch": cfg.get("branch") or "master",
-        "head": head, "dirty": dirty,
+        "head": head, "head_full": head_full, "head_msg": head_msg, "head_at": head_at,
+        "dirty": dirty,
         "version": version, "release_notes": release_notes,
-        "latest_sha": latest_sha, "latest_msg": latest_msg,
+        "latest_sha": latest_sha, "latest_full": latest_full,
+        "latest_msg": latest_msg, "latest_at": latest_at,
+        "latest_version": latest_version, "latest_notes": latest_notes,
+        "behind": behind, "ahead": ahead,
+        "has_update": has_update, "diverged": diverged,
+        "version_cmp": version_cmp,
+        "check_error": check_error, "checked_at": _now(),
         "phase": st.get("phase") or "idle",
         "running": bool(st.get("running")),
         "action": st.get("action") or "", "pr": st.get("pr") or "",
@@ -353,8 +483,8 @@ def status(user=None, admin_user=""):
     }
 
 
-def recent(since=0, user=None, admin_user=""):
-    return {"items": _logs(since), "status": status(user, admin_user)}
+def recent(since=0, user=None, admin_user="", fetch_remote=False):
+    return {"items": _logs(since), "status": status(user, admin_user, fetch_remote=fetch_remote)}
 
 
 def _spawn_systemd_argv(srun, jid, err_path):
@@ -418,7 +548,7 @@ def start(pr, operator, confirm, admin_user=""):
     if st.get("running"):
         return False, "已有更新任务正在执行（%s），请等它结束" % (st.get("phase") or "运行")
     if str(confirm or "").strip() not in ("更新", "UPDATE", "update"):
-        return False, "请手动输入「更新」二字确认"
+        return False, "缺少确认令牌（confirm=更新）"
     repo = cfg.get("repo_dir") or BASE
     rc, out = _git(repo, "rev-parse", "--is-inside-work-tree", timeout=15)
     if rc != 0 or "true" not in (out or "").lower():

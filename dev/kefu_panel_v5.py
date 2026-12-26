@@ -1355,6 +1355,9 @@ class H(BaseHTTPRequestHandler):
         if ctype.startswith("text/html"):
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
             self.send_header("Pragma", "no-cache")
+        elif ctype.startswith("application/json"):
+            # API 同样禁缓存：版本号/更新状态/服务状态必须每次读最新
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.end_headers()
@@ -1687,10 +1690,13 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"error": "系统更新模块未加载", "items": [], "visible": False})
             try:
                 who = sess_user(self._cookie("kf_sid"))
+                fetch_remote = (q.get("fetch") or ["0"])[0].lower() in ("1", "true", "yes")
                 if p == "/api/update/status":
-                    return self._send(200, panel_update.status(who, AUTH.get("user")))
+                    return self._send(200, panel_update.status(
+                        who, AUTH.get("user"), fetch_remote=fetch_remote))
                 since = (q.get("since") or ["0"])[0]
-                return self._send(200, panel_update.recent(since, who, AUTH.get("user")))
+                return self._send(200, panel_update.recent(
+                    since, who, AUTH.get("user"), fetch_remote=fetch_remote))
             except Exception as e:
                 return self._send(200, {"error": str(e)[:160], "items": [], "visible": False})
         if p == "/api/ai_auto":
