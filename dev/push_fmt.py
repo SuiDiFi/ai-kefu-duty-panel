@@ -14,7 +14,7 @@ import re
 import secrets
 import tempfile
 import time
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 BASE = os.environ.get("KF_OPS_BASE", "/root/kefu_ops")
 STATE_DIR = os.environ.get("KF_SHORT_STATE", os.path.join(BASE, "state"))
@@ -129,8 +129,27 @@ def resolve(code):
         return ""
 
 
-def magic_short(uid, evt="panel"):
-    """用现成 magic_link 签发一次性面板直链，再登记成短链。失败返回空串。"""
+def safe_next(nxt):
+    """站内安全落地路径：仅允许 / 开头的字母数字/-/_ 路径（如 /cplt/123），
+    拒绝 //evil、带协议、反斜杠、..、查询串/片段等。非法返回空串。"""
+    s = str(nxt or "")
+    if not s or len(s) > 120:
+        return ""
+    if not s.startswith("/") or s.startswith("//") or "\\" in s:
+        return ""
+    if ".." in s or "//" in s:
+        return ""
+    if not re.match(r"^/[A-Za-z0-9_\-/]*$", s):
+        return ""
+    return s
+
+
+def magic_short(uid, evt="panel", next=""):
+    """用现成 magic_link 签发一次性面板直链，再登记成短链。失败返回空串。
+
+    next：可选站内安全落地路径（经 safe_next 校验），验签成功后 302 到该路径；
+    不传时行为与旧版完全一致（302 到 /）。
+    """
     if magic_link is None:
         return ""
     try:
@@ -140,9 +159,31 @@ def magic_short(uid, evt="panel"):
         if not str(url).startswith("http"):
             b = _base_url()
             url = b + ("/" + str(url).lstrip("/") if b else str(url))
+        nxt = safe_next(next)
+        if nxt:
+            url = str(url) + ("&" if "?" in str(url) else "?") + "next=" + quote(nxt, safe="/")
         return make(url)
     except Exception:
         return ""
+
+
+PANEL_URL = "https://kf.monshop.cn/"
+
+
+def cplt_short(cid):
+    """投诉详情免密短链（落地 /cplt/<id> 直接打开投诉页并选中该单）；失败返回空串。"""
+    try:
+        cid = int(cid or 0)
+    except Exception:
+        return ""
+    if cid <= 0:
+        return ""
+    return magic_short("boss", evt="cplt:%d" % cid, next="/cplt/%d" % cid)
+
+
+def cplt_link(cid):
+    """投诉处理入口：优先短链，签发/登记失败回退纯面板入口（不带 next）。"""
+    return cplt_short(cid) or PANEL_URL
 
 
 def clip(s, n):
@@ -191,6 +232,77 @@ def ai(level, uid, user_msg, lines, when="", link=""):
     if link:
         parts += ["", link_block(link)]
     return "\n".join(parts)
+
+
+CPLT_PREFIX = {
+    "new": "[投诉新单]",
+    "first_overdue": "[投诉首响逾期]",
+    "claim_overdue": "[投诉认领超时→运营店长]",
+    "waiting_owner": "[投诉待店主决策→运营店长]",
+    "stale_due": "[投诉挂起跟进到期]",
+    "l1": "[投诉L1→运营店长]",
+    "l2": "[投诉L2·同步店主]",
+    "l3": "[投诉L3·同步店主]",
+}
+CPLT_EVENT_TXT = {
+    "new": "新投诉待处理：请客服售后认领并首响",
+    "first_overdue": "首响已超时（普通 10 分 / 资金 5 分），请立即处理",
+    "claim_overdue": "认领超时仍未认领，升级运营店长协调",
+    "waiting_owner": "需店主拍板（待店主决策）",
+    "stale_due": "处理中挂起跟进到期（普通 24 时 / 资金 4 时）",
+    "l1": "升级 L1（30 分钟未解决），请运营店长跟进",
+    "l2": "升级 L2（2 小时未解决），同步店主",
+    "l3": "升级 L3（最高档），同步店主并明确接手/处理决定",
+}
+
+
+def _mask_push(value, n=80):
+    s = re.sub(r"\s+", " ", str(value or "")).strip()
+    try:
+        import hq_mask
+        s = hq_mask.mask_text(s)
+    except Exception:
+        pass
+    return clip(s, n)
+
+
+def complain(event, it, now_ts=None, link=""):
+    """投诉推送正文（PR-B）：编号/事件/主题/商品/风险/状态/已等分钟/处理入口。"""
+    it = it or {}
+    ev = str(event or "")
+    cid = it.get("cplt_id") or ""
+    money = (it.get("sla_class") == "money" or it.get("risk") == "money")
+    risk_txt = "资金/争议" if money else "普通"
+    subj = _mask_push(it.get("subject") or "-", 80)
+    goods = _mask_push(it.get("goods_name") or "-", 60)
+    title = "%s 投诉#%s %s" % (CPLT_PREFIX.get(ev, "[投诉]"), cid, risk_txt)
+    lines = [CPLT_EVENT_TXT.get(ev, ev), "主题：%s" % subj, "商品：%s" % goods, "风险：%s" % risk_txt]
+    st_txt = {"unclaimed": "未认领", "claimed": "已认领", "waiting_owner": "待店主决策"}.get(
+        str(it.get("status") or ""), "")
+    if st_txt:
+        who = str(it.get("assignee") or "").strip()
+        lines.append("状态：%s%s" % (st_txt, (" · " + who) if who else ""))
+    try:
+        base_ts = float(it.get("clock_ts") or it.get("create_ts") or 0)
+        if base_ts > 0 and now_ts:
+            wait_min = max(0, int((float(now_ts) - base_ts) // 60))
+            lines.append("已等：%d 分钟" % wait_min)
+    except Exception:
+        pass
+    lines.append("处理入口：值守台 → 投诉工单（给客户的回复仍走官方接口，由人工点发）")
+    body = "\n".join(lines)
+    if link:
+        body += "\n\n" + link_block(link)
+    return title, body
+
+
+def complain_summary(total, text, link=""):
+    """存量投诉汇总推送（只发 1 条）。"""
+    title = "[投诉存量汇总] 上线时未结 %d 条已标 backlog" % int(total or 0)
+    body = str(text or "").strip()
+    if link:
+        body += "\n\n" + link_block(link)
+    return title, body
 
 
 def duty(uid, waited, since, reason, user_msg, last_msg, entry):

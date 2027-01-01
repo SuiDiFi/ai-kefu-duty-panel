@@ -883,6 +883,7 @@ def test_duty_sla():
             sys.path.insert(0, here)
         kd = importlib.import_module("kefu_duty")
         assert kd.queue_sla is not None
+        kd.sla_engine = None  # PR-B：本用例只验证投影/SLA stub；升级引擎由 _test_sla_engine.py 专测
         now = time.time()
         qpath = os.path.join(st, "human_queue.json")
         hpath = os.path.join(st, "hq_history.json")
