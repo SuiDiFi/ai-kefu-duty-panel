@@ -1597,7 +1597,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, phq.list_agent_tasks(
                     status=(q.get("status") or [""])[0],
                     assignee=(q.get("assignee") or [""])[0],
-                    limit=(q.get("limit") or [100])[0]))
+                    limit=(q.get("limit") or [100])[0],
+                    ticket_type=(q.get("type") or q.get("ticket_type") or [""])[0],
+                    include_backlog=(q.get("include_backlog") or ["0"])[0]))
             except Exception as e:
                 return self._send(200, {"ok": False, "items": [], "error": str(e)[:160]})
         if p == "/api/hq/queue":
@@ -1795,7 +1797,8 @@ class H(BaseHTTPRequestHandler):
             try:
                 import panel_hq as phq
                 return self._send(200, phq.agent_claim(
-                    str(b.get("uid") or ""), b.get("lock_ver")))
+                    str(b.get("uid") or ""), b.get("lock_ver"),
+                    ticket_id=str(b.get("ticket_id") or "")))
             except Exception as e:
                 return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/hq/agent/progress":
@@ -1810,7 +1813,8 @@ class H(BaseHTTPRequestHandler):
                     note=str(b.get("note") or ""),
                     owner_summary=str(b.get("owner_summary") or ""),
                     needs_owner_decision=nodv,
-                    risk=b.get("risk")))
+                    risk=b.get("risk"),
+                    ticket_id=str(b.get("ticket_id") or "")))
             except Exception as e:
                 return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/ops_pass":

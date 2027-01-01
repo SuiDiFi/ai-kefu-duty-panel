@@ -130,6 +130,12 @@ def _int(value, default=0):
         return default
 
 
+def _clip_masked(value, n=120):
+    """PR-C：脱敏后截断（只存/只回脱敏文本，不留原文）。"""
+    s = _mask(value)
+    return s[:n] if len(s) > n else s
+
+
 @contextlib.contextmanager
 def _locked():
     """模块 RLock + 跨进程文件锁（best effort）。"""
@@ -354,6 +360,56 @@ def _public_item(it, now=None):
     return out
 
 
+def agent_item(it, now=None):
+    """PR-C：给客服售后 BOT 的投诉待办脱敏白名单视图（不含原文/订单号/客户 uid 原值）。"""
+    pub = _public_item(it, now)
+    now = _now_ts(now)
+    cid = _int(pub.get("cplt_id") or 0)
+    try:
+        wait_min = max(0, int((now - float(pub.get("create_ts") or now)) // 60))
+    except Exception:
+        wait_min = 0
+    try:
+        lvl = int(pub.get("level_now") or 0)
+    except Exception:
+        lvl = 0
+    return {
+        "ticket_type": "complain",
+        "ticket_id": str(pub.get("ticket_id") or _item_key(cid)),
+        "cplt_id": cid,
+        "uid": "",
+        "owner_role": "客服售后",
+        "status": str(pub.get("status") or ""),
+        "assignee": str(pub.get("assignee") or ""),
+        "sla_class": str(pub.get("sla_class") or ""),
+        "risk": str(pub.get("risk") or "normal"),
+        "needs_owner_decision": bool(pub.get("needs_owner_decision")),
+        "backlog": bool(pub.get("backlog")),
+        "subject_masked": _clip_masked(pub.get("subject") or "", 80),
+        "goods_name_masked": _clip_masked(pub.get("goods_name") or "", 60),
+        "last_msg_masked": _clip_masked(pub.get("last_msg_masked") or "", 120),
+        "owner_summary_masked": _clip_masked(pub.get("owner_summary") or "", 120),
+        "note_masked": _clip_masked(pub.get("note") or "", 120),
+        "wait_min": wait_min,
+        "created_at": str(pub.get("created_at") or ""),
+        "updated_at": str(pub.get("updated_at") or ""),
+        "claimed_at": str(pub.get("claimed_at") or ""),
+        "first_due_at": str(pub.get("first_due_at") or ""),
+        "claim_due_at": str(pub.get("claim_due_at") or ""),
+        "escalate_at": str(pub.get("escalate_at") or ""),
+        "stale_due_at": str(pub.get("stale_due_at") or ""),
+        "first_due_ts": _int(pub.get("first_due_ts") or 0),
+        "claim_due_ts": _int(pub.get("claim_due_ts") or 0),
+        "escalate_level": lvl,
+        "overdue": bool(pub.get("overdue")),
+        "overdue_first": bool(pub.get("overdue_first")),
+        "overdue_claim": bool(pub.get("overdue_claim")),
+        "stale_overdue": bool(pub.get("stale_overdue")),
+        "linked_session_uid": str(pub.get("linked_session_uid") or ""),
+        "lock_ver": _int(pub.get("lock_ver") or 0),
+    }
+
+
 # ---------------------------------------------------------------- 风险与 SLA
 
 def classify_risk(subject, customer_texts):
@@ -525,6 +581,9 @@ def _build_item(row, existing=None, first=False, now=None, hq=None):
     it["last_customer_ts"] = last_customer_ts
     it["last_kefu_ts"] = last_kefu_ts
     it["last_msg_from"] = last_from
+    # PR-C：只保存脱敏后的客户最后一句（供 BOT 只读 feed 使用；原文不落投影）
+    _last_txt = cust_texts[-1] if cust_texts else (th[-1]["msn"] if th else "")
+    it["last_msg_masked"] = _clip_masked(_last_txt, 120)
 
     auto_risk = classify_risk(it["subject"], cust_texts)
     if not (had and it.get("risk_manual")):
