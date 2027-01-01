@@ -867,10 +867,17 @@ def test_duty_sla():
     kw.load_kefu_ids = lambda *a, **k: ["k1"]
     kw.esc = lambda s: str(s)
     kw.push_via_serverchan_skill = lambda *a, **k: True
-    names = ["kefu_watch", "kefu_duty"]
+    cq = types.ModuleType("complain_queue")
+    cq.seen = []
+    cq.sync_from_db = lambda now=None, dry_run=False: (cq.seen.append(dry_run) or
+        {"ok": True, "open": 2, "backlog_open": 0, "new": [], "closed": []})
+    cq.counts = lambda now=None: {"open": 2, "backlog_open": 0, "overdue_first": 0, "overdue_claim": 0}
+    cq.backlog_summary = lambda now=None: ""
+    names = ["kefu_watch", "kefu_duty", "complain_queue"]
     saved = {n: sys.modules.pop(n, None) for n in names}
     try:
         sys.modules["kefu_watch"] = kw
+        sys.modules["complain_queue"] = cq
         here = os.path.dirname(os.path.abspath(__file__))
         if here not in sys.path:
             sys.path.insert(0, here)
@@ -912,6 +919,8 @@ def test_duty_sla():
         assert by_uid["d_money"]["risk"] == "money", by_uid["d_money"]
         assert by_uid["d_money"]["assignee"] == "客服售后", by_uid["d_money"]
         assert by_uid["d_new"]["escalate_level"] == 1, by_uid["d_new"]
+        assert kd.complain_queue is cq and cq.seen == [False], cq.seen
+        assert todo.get("complains", {}).get("open") == 2, todo
         print("DUTY_SLA_OK")
     finally:
         for n in names:

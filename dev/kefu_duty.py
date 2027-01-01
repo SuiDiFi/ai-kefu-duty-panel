@@ -28,6 +28,10 @@ try:
     import queue_sla  # noqa: E402  PR-2: 待办 SLA 计算（普通 / 资金）
 except Exception:
     queue_sla = None
+try:
+    import complain_queue  # noqa: E402  PR-A: 投诉待办投影同步（只读商城库）
+except Exception:
+    complain_queue = None
 
 BASE = kw.BASE
 ST = kw.ST_DIR
@@ -224,6 +228,28 @@ def _sla_for(item, now):
     return {"first_due_at": "", "escalate_at": "", "escalate_level": lvl, "sla_class": "normal"}
 
 
+def sync_complains(dry_run=False, now=None):
+    """PR-A：每轮只读同步商城投诉到 state/complain_queue.json（存量标 backlog）。"""
+    if complain_queue is None:
+        return {"ok": False, "error": "complain_queue missing"}, {}, ""
+    try:
+        res = complain_queue.sync_from_db(now=now, dry_run=bool(dry_run))
+    except Exception as e:
+        log("complain sync fail: %r" % (e,))
+        return {"ok": False, "error": str(e)[:160]}, {}, ""
+    counts, summary = {}, ""
+    try:
+        counts = complain_queue.counts(now=now)
+        summary = complain_queue.backlog_summary(now=now) if counts.get("backlog_open") else ""
+    except Exception:
+        pass
+    log("complain sync: open=%s backlog_open=%s new=%s closed=%s overdue_first=%s overdue_claim=%s%s"
+        % (res.get("open"), res.get("backlog_open"), len(res.get("new") or []),
+           len(res.get("closed") or []), counts.get("overdue_first"), counts.get("overdue_claim"),
+           " [dry-run]" if dry_run else ""))
+    return res, counts, summary
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只展示不推送、不落状态")
@@ -333,6 +359,7 @@ def main():
             notified[uid] = stage
             log("escalate uid=%s stage=%d waited=%smin push=%s" % (uid, stage, waited, ok))
 
+    _cres, _ccounts, _csummary = sync_complains(args.dry_run, now=now)
     if not args.dry_run:
         if queue_changed:
             try:
@@ -342,7 +369,12 @@ def main():
                 save_q = raw_queue
             kw.save_json(HUMAN_Q, save_q)
         kw.save_json(NOTIFIED, notified)
-        kw.save_json(TODO, {"updated": kw.now_str(), "items": todo})
+        todo_doc = {"updated": kw.now_str(), "items": todo}
+        if _ccounts:
+            todo_doc["complains"] = _ccounts
+        if _csummary:
+            todo_doc["complain_summary"] = _csummary
+        kw.save_json(TODO, todo_doc)
     log("scan done: transfers=%d todo=%d%s" % (len(trs), len(todo), " [dry-run]" if args.dry_run else ""))
     for it in todo:
         log("  TODO uid=%s waited=%smin status=%s assignee=%s stage=%s reason=%s msg=%s"

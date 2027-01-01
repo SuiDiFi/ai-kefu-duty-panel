@@ -15,6 +15,10 @@ from panel_common import (  # noqa: F401
     SPEECH_SYNC, ST, kw, tsy,
 )
 from panel_ops import (_kefu_ids)  # noqa: F401
+try:
+    import complain_queue as cpltq
+except Exception:  # 投影模块缺失时退化为旧行为（无 SLA 标记），不拖垮投诉页
+    cpltq = None
 
 
 # ---------------- v3：客户档案 / 试答沙盒 / 发消息 / 话术库管理 ----------------
@@ -632,11 +636,124 @@ def _cplt_shape(r):
     return r
 
 
-def complains(status=0, page=1, limit=30, kw=""):
+CPLT_FLTS = ("unclaimed", "overdue", "money", "suspended", "backlog", "claimed")
+
+
+def _cplt_q_merge(items, qmap=None):
+    """把 complain_queue 投影（认领/风险/SLA/兜底）合并到投诉行；无投影则给保守默认值。"""
+    if not isinstance(items, list):
+        return items
+    if qmap is None and cpltq is not None:
+        try:
+            qmap = cpltq.get_map()
+        except Exception:
+            qmap = {}
+    qmap = qmap or {}
+    for it in items:
+        try:
+            cid = int(it.get("id") or 0)
+        except Exception:
+            cid = 0
+        q = qmap.get(cid) or {}
+        mall_st = int(it.get("status") or 0)
+        open_mall = mall_st in (1, 2)
+        it["ticket_id"] = q.get("ticket_id") or (("cplt:%d" % cid) if cid else "")
+        it["q_status"] = q.get("status") or ("unclaimed" if open_mall else "closed")
+        it["assignee"] = q.get("assignee") or ""
+        it["claimed_at"] = q.get("claimed_at") or ""
+        it["risk"] = q.get("risk") or "normal"
+        it["risk_manual"] = bool(q.get("risk_manual"))
+        it["sla_mode"] = q.get("sla_mode") or ""
+        it["sla_class"] = q.get("sla_class") or "normal"
+        it["level_now"] = int(q.get("level_now") or 0)
+        it["first_due_at"] = q.get("first_due_at") or ""
+        it["claim_due_at"] = q.get("claim_due_at") or ""
+        it["stale_due_at"] = q.get("stale_due_at") or ""
+        it["first_due_ts"] = int(q.get("first_due_ts") or 0)
+        it["claim_due_ts"] = int(q.get("claim_due_ts") or 0)
+        it["stale_due_ts"] = int(q.get("stale_due_ts") or 0)
+        it["unclaimed"] = bool(q.get("unclaimed"))
+        it["overdue_first"] = bool(q.get("overdue_first"))
+        it["overdue_first_min"] = int(q.get("overdue_first_min") or 0)
+        it["overdue_claim"] = bool(q.get("overdue_claim"))
+        it["overdue_claim_min"] = int(q.get("overdue_claim_min") or 0)
+        it["stale_overdue"] = bool(q.get("stale_overdue"))
+        it["stale_overdue_min"] = int(q.get("stale_overdue_min") or 0)
+        it["backlog"] = bool(q.get("backlog"))
+        it["needs_owner_decision"] = bool(q.get("needs_owner_decision"))
+        it["owner_summary"] = q.get("owner_summary") or ""
+        it["note"] = q.get("note") or ""
+        it["lock_ver"] = int(q.get("lock_ver") or 0)
+        it["group_key"] = q.get("group_key") or ""
+        it["linked_session_uid"] = q.get("linked_session_uid") or ""
+        it["soothe_count"] = int(q.get("soothe_count") or 0)
+        it["last_soothe_ts"] = int(q.get("last_soothe_ts") or 0)
+        it["first_reply_at"] = _ts_str(q.get("first_reply_ts") or 0)
+        it["last_customer_at"] = _ts_str(q.get("last_customer_ts") or 0)
+        it["last_kefu_at"] = _ts_str(q.get("last_kefu_ts") or 0)
+        it["other_replied"] = bool(q.get("other_replied"))
+        it["overdue"] = bool(q.get("overdue_first") or q.get("overdue_claim")
+                             or q.get("stale_overdue"))
+        if not open_mall:
+            it["unclaimed"] = False
+            it["overdue"] = False
+            it["overdue_first"] = False
+            it["overdue_claim"] = False
+            it["stale_overdue"] = False
+    return items
+
+
+def _cplt_match_flt(it, flt):
+    if not flt:
+        return True
+    if flt == "unclaimed":
+        return bool(it.get("unclaimed")) and it.get("sla_mode") != "suspended"
+    if flt == "overdue":
+        return bool(it.get("overdue"))
+    if flt == "money":
+        return it.get("sla_class") == "money" and it.get("status") in (1, 2)
+    if flt == "suspended":
+        return it.get("sla_mode") == "suspended" and it.get("status") in (1, 2)
+    if flt == "backlog":
+        return bool(it.get("backlog"))
+    if flt == "claimed":
+        return it.get("q_status") in ("claimed", "waiting_owner")
+    return True
+
+
+def _cplt_urgency(it):
+    """逾期优先，其次级别、资金类、等待时长。返回升序排序键。"""
+    over = bool(it.get("overdue"))
+    suspended = it.get("sla_mode") == "suspended"
+    od = max(int(it.get("overdue_first_min") or 0), int(it.get("overdue_claim_min") or 0),
+             int(it.get("stale_overdue_min") or 0))
+    # 逾期最紧急按逾期最久；同档资金类 > 普通；同档等待最久优先
+    return (0 if over else 1,
+            -int(it.get("level_now") or 0),
+            1 if suspended else 0,
+            0 if it.get("sla_class") == "money" else 1,
+            -od,
+            int(it.get("create_time") or 0),
+            -int(it.get("id") or 0))
+
+
+def _cplt_query_rows(where_sql, lim=None, off=0):
+    sql = "select %s from xinmeng_complain where %s order by id desc" % (CPLT_COLS, where_sql)
+    if lim is not None:
+        sql += " limit %d offset %d" % (int(lim), int(off))
+    out = []
+    for r in db_rows(sql):
+        out.append(_cplt_shape(r))
+    return out
+
+
+def complains(status=0, page=1, limit=30, kw="", flt=""):
     where = ["delete_time=0"]
     try:
         st = int(status or 0)
     except Exception:
+        st = 0
+    if st not in (0, 1, 2, 3, 4):
         st = 0
     if st:
         where.append("status=%d" % st)
@@ -658,27 +775,81 @@ def complains(status=0, page=1, limit=30, kw=""):
         pg = max(1, int(page or 1))
     except Exception:
         pg = 1
-    total = 0
-    try:
-        rows = db_rows("select count(*) c from xinmeng_complain where %s" % w)
-        total = int((rows[0] if rows else {}).get("c") or 0)
-    except Exception:
-        pass
+    flt = str(flt or "").strip().lower()
+    if flt not in CPLT_FLTS:
+        flt = ""
+    # 面板懒同步兜底（30s 一次；失败不影响读旧投影）
+    if cpltq is not None:
+        try:
+            cpltq.sync_if_due()
+        except Exception:
+            pass
+    qmap, qcounts = {}, {}
+    if cpltq is not None:
+        try:
+            qmap = cpltq.get_map()
+            qcounts = cpltq.counts(items=list(qmap.values()))
+            if qcounts.get("backlog_open"):
+                qcounts["backlog_summary"] = cpltq.backlog_summary()
+        except Exception:
+            qmap, qcounts = {}, {}
+    start = (pg - 1) * lim
     items = []
+    open_rows = []
     try:
-        for r in db_rows("select %s from xinmeng_complain where %s order by id desc limit %d offset %d"
-                         % (CPLT_COLS, w, lim, (pg - 1) * lim)):
-            items.append(_cplt_shape(r))
+        if st in (0, 1, 2):
+            w_open = list(where)
+            if st == 0:
+                w_open.append("status in (1,2)")
+            open_rows = _cplt_query_rows(" and ".join(w_open), lim=2000, off=0)
+            _cplt_need_flag(open_rows)
+            _cplt_q_merge(open_rows, qmap)
+            if flt:
+                open_rows = [it for it in open_rows if _cplt_match_flt(it, flt)]
+            open_rows.sort(key=_cplt_urgency)
+
+        if st in (1, 2):
+            total = len(open_rows)
+            items = open_rows[start:start + lim]
+        elif st in (3, 4):
+            if flt:
+                total = 0
+            else:
+                rows = db_rows("select count(*) c from xinmeng_complain where %s" % w)
+                total = int((rows[0] if rows else {}).get("c") or 0)
+                items = _cplt_query_rows(w, lim=lim, off=start)
+                _cplt_need_flag(items)
+                _cplt_q_merge(items, qmap)
+        else:  # st == 0
+            if flt:
+                total = len(open_rows)
+                items = open_rows[start:start + lim]
+            else:
+                w_closed = w + " and status in (3,4)"
+                rows = db_rows("select count(*) c from xinmeng_complain where %s" % w_closed)
+                closed_total = int((rows[0] if rows else {}).get("c") or 0)
+                total = len(open_rows) + closed_total
+                need = lim
+                if start < len(open_rows):
+                    items = open_rows[start:start + need]
+                    need -= len(items)
+                if need > 0:
+                    c_off = max(0, start - len(open_rows))
+                    crows = _cplt_query_rows(w_closed, lim=need, off=c_off)
+                    _cplt_need_flag(crows)
+                    _cplt_q_merge(crows, qmap)
+                    items += crows
     except Exception as e:
-        return {"items": [], "total": 0, "error": str(e)[:200]}
+        return {"items": [], "total": 0, "wait": 0, "error": str(e)[:200],
+                "counts": qcounts, "flt": flt}
     wait = 0
     try:
         rows = db_rows("select count(*) c from xinmeng_complain where delete_time=0 and status=1")
         wait = int((rows[0] if rows else {}).get("c") or 0)
     except Exception:
         pass
-    _cplt_need_flag(items)
-    return {"items": items, "total": total, "wait": wait, "page": pg, "limit": lim}
+    return {"items": items, "total": total, "wait": wait, "page": pg, "limit": lim,
+            "counts": qcounts, "flt": flt}
 
 
 def complain_get(cid):
@@ -686,6 +857,11 @@ def complain_get(cid):
         cid = int(cid)
     except Exception:
         return None
+    if cpltq is not None:
+        try:
+            cpltq.sync_if_due()
+        except Exception:
+            pass
     try:
         rows = db_rows("select %s from xinmeng_complain where id=%d" % (CPLT_COLS, cid))
     except Exception:
@@ -693,7 +869,14 @@ def complain_get(cid):
     if not rows:
         return None
     _cplt_need_flag([rows[0]])
-    return _cplt_shape(rows[0])
+    it = _cplt_shape(rows[0])
+    if cpltq is not None:
+        try:
+            q = cpltq.get_item(cid)
+            _cplt_q_merge([it], {cid: q} if q else {})
+        except Exception:
+            pass
+    return it
 
 
 def complain_reply(cid, content, status=2):
