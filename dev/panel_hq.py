@@ -214,12 +214,103 @@ def _agent_item(item, now=None):
     }
 
 
-def list_agent_tasks(status="", assignee="", limit=100):
-    """Read-only sanitized queue feed for the after-sales agent (PR-1)."""
+def _agent_complain_item(it, now=None):
+    """PR-C：投诉待办转 BOT 白名单脱敏视图（复用 complain_queue.agent_item）。"""
+    try:
+        import complain_queue as _cq
+        return _cq.agent_item(it, now=now)
+    except Exception:
+        return None
+
+
+def _cplt_ticket_id(value):
+    """返回 cplt:<id> 或空串（只认 cplt: 前缀，避免误伤普通会话 uid）。"""
+    s = str(value or "").strip()
+    if s.startswith("cplt:") and s[5:].strip().isdigit():
+        return "cplt:" + str(int(s[5:].strip()))
+    return ""
+
+
+def _audit_cplt(action, cid, res, note=""):
+    """投诉 BOT 认领/进度同步记一份到 hq_audit.jsonl（脱敏，不写原文）。"""
+    try:
+        item = res.get("item") if isinstance(res, dict) and isinstance(res.get("item"), dict) else {}
+        _append_audit({
+            "at": _now(), "uid": "", "ticket_id": "cplt:%s" % cid,
+            "action": action, "actor": AGENT_ACTOR,
+            "ok": bool(res.get("ok") if isinstance(res, dict) else False),
+            "before": None,
+            "after": {
+                "status": item.get("status"), "assignee": item.get("assignee"),
+                "lock_ver": item.get("lock_ver"), "risk": item.get("risk"),
+                "needs_owner_decision": bool(item.get("needs_owner_decision")),
+                "escalate_level": int(item.get("escalate_level") or 0),
+            },
+            "needs_owner_decision": bool(item.get("needs_owner_decision")),
+            "risk": item.get("risk"),
+            "escalate_level": int(item.get("escalate_level") or 0),
+            "close_reason_masked": "",
+            "note_masked": _mask_text(note, 40) if note else "",
+            "owner_summary_masked": _mask_text(item.get("owner_summary_masked") or "", 40),
+        })
+    except Exception:
+        pass
+
+
+def _cplt_result(res, cid, now=None):
+    """把 complain_queue 的返回整理成 BOT 安全视图：item 一律换成脱敏 agent_item。"""
+    out = dict(res) if isinstance(res, dict) else {"ok": False, "error": "bad result"}
+    out["ticket_type"] = "complain"
+    out["ticket_id"] = "cplt:%d" % cid
+    if isinstance(out.get("item"), dict):
+        safe = _agent_complain_item(out["item"], now=now)
+        if safe is not None:
+            out["item"] = safe
+        else:
+            out.pop("item", None)
+    return out
+
+
+def _list_agent_complains(status="", assignee="", limit=200, now=None, ticket_type="",
+                          include_backlog=False):
+    """PR-C：投诉投影（state/complain_queue.json）的 BOT 只读 feed 行。
+
+    存量（backlog=true）默认不返回，避免 BOT 被上线前存量淹没；传 include_backlog=1 才带出。
+    """
+    if ticket_type and ticket_type != "complain":
+        return [], 0
+    try:
+        import complain_queue as _cq
+        items = _cq.list_items(now=now)
+    except Exception:
+        return [], 0
+    rows = []
+    for it in items or []:
+        if not isinstance(it, dict) or it.get("status") == "closed":
+            continue
+        if it.get("backlog") and not include_backlog:
+            continue
+        st = str(it.get("status") or "")
+        if status and st != str(status):
+            continue
+        if assignee and str(it.get("assignee") or "") != str(assignee):
+            continue
+        row = _agent_complain_item(it, now=now)
+        if row:
+            rows.append(row)
+    return rows, len(rows)
+
+
+def list_agent_tasks(status="", assignee="", limit=100, ticket_type="", include_backlog=False):
+    """Read-only sanitized feed for the after-sales agent (session + complain, PR-C)."""
     q = _load_q()
     now = time.time()
     rows = []
+    tt = str(ticket_type or "").strip().lower()
+    ib = bool(include_backlog) and str(include_backlog).strip().lower() not in ("0", "false", "no")
     for uid, v in q.items():
+        if tt and tt not in ("session", "all"):
+            continue
         it = _norm(v, uid=uid)
         st = str(it.get("status") or "unclaimed")
         if status and st != str(status):
@@ -232,8 +323,19 @@ def list_agent_tasks(status="", assignee="", limit=100):
             ts = float(it.get("ts") or 0)
         except Exception:
             ts = 0.0
-        rows.append((ts, _agent_item(it, now)))
-    rows.sort(key=lambda x: (x[0], x[1].get("uid") or ""))
+        row = _agent_item(it, now)
+        row["ticket_type"] = "session"
+        row["ticket_id"] = "uid:" + str(row.get("uid") or uid)
+        rows.append((ts, row))
+    crows, _cn = _list_agent_complains(status=status, assignee=assignee, now=now,
+                                       ticket_type=tt, include_backlog=ib)
+    for row in crows:
+        try:
+            ts = now - float(row.get("wait_min") or 0) * 60.0
+        except Exception:
+            ts = now
+        rows.append((ts, row))
+    rows.sort(key=lambda x: (x[0], x[1].get("ticket_id") or x[1].get("uid") or ""))
     try:
         lim = max(1, min(int(limit or 100), 200))
     except Exception:
@@ -369,8 +471,25 @@ def _commit_queue_side_files(old_q, new_q, event, side_files):
         raise
 
 
-def agent_claim(uid, lock_ver=None):
-    """Agent-only claim: fixed actor/assignee, lock_ver required, clears stale AI ownership."""
+def agent_claim(uid, lock_ver=None, ticket_id=""):
+    """Agent-only claim: fixed actor/assignee, lock_ver required, clears stale AI ownership.
+
+    PR-C：ticket_id（或 uid）为 cplt:<id> 时转投诉待办（complain_queue.agent_claim）。
+    """
+    tid = _cplt_ticket_id(ticket_id) or _cplt_ticket_id(uid)
+    if tid:
+        cid = int(tid[5:])
+        try:
+            import complain_queue as _cq
+            res = _cq.agent_claim(cid, lock_ver=lock_ver)
+        except Exception as e:
+            res = {"ok": False, "error": str(e)[:120]}
+        out = _cplt_result(res, cid)
+        if out.get("ok") and not out.get("idempotent"):
+            _audit_cplt("complain_claim", cid, out, note="agent claim")
+        elif out.get("ok") and out.get("idempotent"):
+            pass
+        return out
     uid, err = _require_uid(uid)
     if err:
         return err
@@ -419,8 +538,25 @@ def agent_claim(uid, lock_ver=None):
 
 
 def agent_progress(uid, lock_ver=None, status=None, note="", owner_summary="",
-                   needs_owner_decision=None, risk=None):
-    """Agent progress: owner summary/progress only; no resolve/cancel/send/funds."""
+                   needs_owner_decision=None, risk=None, ticket_id=""):
+    """Agent progress: owner summary/progress only; no resolve/cancel/send/funds.
+
+    PR-C：ticket_id（或 uid）为 cplt:<id> 时转投诉待办（complain_queue.agent_progress）。
+    """
+    tid = _cplt_ticket_id(ticket_id) or _cplt_ticket_id(uid)
+    if tid:
+        cid = int(tid[5:])
+        try:
+            import complain_queue as _cq
+            res = _cq.agent_progress(cid, lock_ver=lock_ver, status=status, note=note,
+                                     owner_summary=owner_summary,
+                                     needs_owner_decision=needs_owner_decision, risk=risk)
+        except Exception as e:
+            res = {"ok": False, "error": str(e)[:120]}
+        out = _cplt_result(res, cid)
+        if out.get("ok"):
+            _audit_cplt("complain_progress", cid, out, note=(note or owner_summary or ""))
+        return out
     uid, err = _require_uid(uid)
     if err:
         return err

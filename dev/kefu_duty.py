@@ -406,11 +406,26 @@ def main():
                 if not _s.get("skip") and _s.get("status") in ("sent", "retry", "failed"):
                     log("complain summary push: status=%s attempts=%s err=%s"
                         % (_s.get("status"), _s.get("attempts"), _s.get("error") or "-"))
+                # PR-C：BOT 唤醒 webhook（未配置时 status=disabled，静默）
+                _wk = _eres.get("wake") or {}
+                if _wk.get("status") == "misconfigured":
+                    log("wake webhook misconfigured: webhook.duty_wakeup url/secret missing (disabled此轮跳过)")
+                for _r in (_wk.get("sent") or []):
+                    log("wake sent: %s event=%s delivery=%s"
+                        % (_r.get("ticket_id"), _r.get("event"), _r.get("delivery_id") or "-"))
+                for _r in (_wk.get("retry") or []):
+                    log("wake RETRY: %s event=%s attempts=%s err=%s"
+                        % (_r.get("ticket_id"), _r.get("event"), _r.get("attempts"), _r.get("error") or "-"))
+                for _r in (_wk.get("failed") or []):
+                    log("wake FAILED: %s event=%s attempts=%s err=%s"
+                        % (_r.get("ticket_id"), _r.get("event"), _r.get("attempts"), _r.get("error") or "-"))
             elif args.dry_run:
                 _ec_c = _eres.get("complains") or {}
                 for _r in (_ec_c.get("pushed") or []):
                     log("[dry-run] would push complaint %s event=%s | %s"
                         % (_r.get("ticket_id"), _r.get("event"), _r.get("title") or ""))
+                for _r in ((_eres.get("wake") or {}).get("sent") or []):
+                    log("[dry-run] would wake BOT %s event=%s" % (_r.get("ticket_id"), _r.get("event")))
         except Exception as e:
             log("sla engine fail: %r" % (e,))
     if not args.dry_run:

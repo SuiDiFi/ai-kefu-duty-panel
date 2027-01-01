@@ -94,8 +94,10 @@ def run():
             "problem_type_masked", "route", "risk", "needs_owner_decision",
             "wait_min", "created_at", "updated_at", "claimed_at",
             "first_due_at", "escalate_at", "escalate_level", "lock_ver",
+            "ticket_type", "ticket_id",  # PR-C：合并 feed 增加票据类型/编号（会话项 ticket_type=session）
         }
         assert set(ai.keys()) == expected_fields, sorted(ai.keys())
+        assert ai["ticket_type"] == "session" and ai["ticket_id"] == "uid:1001"
         assert ai["uid"] == "1001" and ai["owner_role"] == "客服售后"
         assert ai["status"] == "unclaimed" and ai["assignee"] == ""
         assert ai["kind"] == "refund" and ai["lock_ver"] == 0

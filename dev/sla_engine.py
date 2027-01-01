@@ -23,11 +23,16 @@
     state/sla_engine.json；不写商城库、不写 human_queue、不代发客户消息。
 """
 import datetime
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 
 import kefu_watch as kw  # noqa: E402
 
@@ -170,6 +175,8 @@ def _load_state():
         d["session"] = {}
     if not isinstance(d.get("summary"), dict):
         d["summary"] = {}
+    if not isinstance(d.get("wake"), dict):
+        d["wake"] = {}
     return d
 
 
@@ -448,17 +455,255 @@ def process_complaints(now=None, dry_run=False, push_fn=None, push_cfg=None,
     return out
 
 
+# ---------------------------------------------------------------- PR-C：客服售后 BOT 唤醒（签名 webhook）
+
+WAKE_EVENT_TYPE = "complaint.wakeup"
+WAKE_EVENTS = ("new", "first_overdue", "claim_overdue")
+
+
+def _empty_wake(status="ok"):
+    return {"status": status, "sent": [], "failed": [], "retry": [], "deferred": [], "skipped": []}
+
+
+def wake_settings(root_cfg=None, wake_cfg=None):
+    """读取线上 webhook.duty_wakeup 配置（只读，不打印/不落日志）。
+
+    字段：enabled(bool)、url、secret、secret_file(可选，默认空)、timeout(秒)。
+    URL 与密钥只写入线上 config.json（0600），仓库/聊天/日志不出现。
+    """
+    root = root_cfg if isinstance(root_cfg, dict) and root_cfg else _load_root_cfg()
+    wh = (root or {}).get("webhook") or {}
+    sec = wh.get("duty_wakeup") if isinstance(wh.get("duty_wakeup"), dict) else {}
+    out = {"enabled": False, "url": "", "secret": "", "secret_file": "", "timeout": 8}
+    src = {}
+    if isinstance(sec, dict):
+        src.update(sec)
+    if isinstance(wake_cfg, dict):
+        src.update(wake_cfg)
+    for k in ("enabled", "url", "secret", "secret_file", "timeout"):
+        if k in src and src[k] is not None:
+            out[k] = src[k]
+    out["enabled"] = bool(out.get("enabled"))
+    out["url"] = str(out.get("url") or "").strip()
+    out["secret"] = str(out.get("secret") or "").strip()
+    out["secret_file"] = str(out.get("secret_file") or "").strip()
+    if not out["secret"] and out["secret_file"]:
+        try:
+            with open(out["secret_file"], "r", encoding="utf-8") as f:
+                out["secret"] = f.read().strip()
+        except Exception:
+            out["secret"] = ""
+    try:
+        out["timeout"] = max(2, min(30, int(out.get("timeout") or 8)))
+    except Exception:
+        out["timeout"] = 8
+    return out
+
+
+def sign_wake(secret, ts, delivery_id, body):
+    """OpenBot signed webhook：HMAC-SHA256(secret, "<ts>.<delivery_id>.<body>") 小写 hex。"""
+    msg = ("%s.%s.%s" % (ts, delivery_id, body)).encode("utf-8")
+    return hmac.new(str(secret).encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def _sanitize_wake_err(err, url="", secret=""):
+    s = str(err or "wake_error")
+    if url:
+        s = s.replace(str(url), "<url>")
+    if secret:
+        s = s.replace(str(secret), "<secret>")
+    return s[:120]
+
+
+def post_wake(url, body_str, secret, timeout=8, ts=None, delivery_id=None,
+              http_post=None, now=None):
+    """POST 签名 webhook：返回 (ok, err, delivery_id)。http_post 仅单测注入。"""
+    ts = str(int(now if now is not None else time.time())) if ts is None else str(ts)
+    delivery_id = delivery_id or secrets.token_hex(16)
+    sig = sign_wake(secret, ts, delivery_id, body_str)
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "kefu-duty-wake/1.0",
+        "X-OpenBot-Timestamp": ts,
+        "X-OpenBot-Delivery-Id": delivery_id,
+        "X-OpenBot-Signature": "sha256=" + sig,
+    }
+    data = body_str.encode("utf-8")
+    if http_post is not None:
+        try:
+            r = http_post(url, data, headers, timeout)
+            if isinstance(r, tuple):
+                ok = bool(r[0])
+                err = "" if ok else str(r[1] if len(r) > 1 else "http_post_false")
+            elif isinstance(r, int):
+                ok = 200 <= r < 300
+                err = "" if ok else "http_%d" % r
+            else:
+                ok = bool(r)
+                err = "" if ok else "http_post_false"
+            return ok, ("" if ok else _sanitize_wake_err(err, url, secret)), delivery_id
+        except Exception as e:
+            return False, _sanitize_wake_err(type(e).__name__ + ":" + str(e), url, secret), delivery_id
+    try:
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(_NoRedirect)
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        with opener.open(req, timeout=timeout) as resp:
+            code = getattr(resp, "status", None) or resp.getcode() or 0
+        ok = 200 <= int(code) < 300
+        return ok, ("" if ok else "http_%s" % code), delivery_id
+    except urllib.error.HTTPError as e:
+        return False, "http_%s" % getattr(e, "code", 0), delivery_id
+    except Exception as e:
+        return False, _sanitize_wake_err(type(e).__name__ + ":" + str(e), url, secret), delivery_id
+
+
+def wake_due_events(it, now=None):
+    """只对未认领、非存量的待办投诉唤醒 BOT：new / first_overdue / claim_overdue。"""
+    if not isinstance(it, dict):
+        return []
+    if it.get("status") != "unclaimed" or it.get("backlog"):
+        return []
+    return [e for e in due_events(it, now) if e in WAKE_EVENTS]
+
+
+def process_wakes(now=None, dry_run=False, root_cfg=None, push_cfg=None,
+                  http_post=None, wake_cfg=None):
+    """对新投诉 / 首响逾期 / 认领超时发签名 webhook 唤醒客服售后 BOT。
+
+    去重键 cplt:<id>:<event> 记在 state/sla_engine.json → wake；同轮取最高档、
+    低档记 covered；成功/covered 不再发；失败重试 retry_max 次后 failed 终态。
+    工作时段规则与微信推送一致（夜间仅资金类）；未配置/关闭时静默 disabled。
+    事件体不含主题/消息/客户信息，BOT 收到后带令牌拉 /api/hq/agent/tasks。
+    """
+    now = _now(now)
+    pcfg = push_settings(push_cfg)
+    retry_max = pcfg["retry_max"]
+    ws = wake_settings(root_cfg=root_cfg, wake_cfg=wake_cfg)
+    out = _empty_wake()
+    if not ws["enabled"]:
+        out["status"] = "disabled"
+        return out
+    if not ws["url"] or not ws["secret"]:
+        out["status"] = "misconfigured"
+        out["error"] = "url_or_secret_missing"
+        return out
+    if complain_queue is None:
+        out["status"] = "skip"
+        out["error"] = "no_complain_queue"
+        return out
+    try:
+        items = complain_queue.list_items(now=now)
+    except Exception as e:
+        out["status"] = "error"
+        out["error"] = str(e)[:120]
+        return out
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        try:
+            cid = int(it.get("cplt_id") or 0)
+        except Exception:
+            cid = 0
+        if cid <= 0:
+            continue
+        due = wake_due_events(it, now)
+        if not due:
+            continue
+        ticket_id = str(it.get("ticket_id") or ("cplt:%d" % cid))
+        with _WLOCK:
+            state = _load_state()
+        wst = state.get("wake") if isinstance(state.get("wake"), dict) else {}
+        pending = []
+        for e in due:
+            rec = wst.get("%s:%s" % (ticket_id, e))
+            rec = rec if isinstance(rec, dict) else {}
+            st = str(rec.get("st") or "")
+            a = int(rec.get("a") or 0)
+            if st in ("sent", "covered"):
+                continue
+            if st == "failed" and a >= retry_max:
+                continue
+            pending.append(e)
+        if not pending:
+            continue
+        picked = max(pending, key=lambda e: RANK.get(e, 0))
+        covered = [e for e in pending if e != picked]
+        risk = "money" if (it.get("sla_class") == "money" or it.get("risk") == "money") else "normal"
+        base = {"ticket_id": ticket_id, "cplt_id": cid, "event": picked, "risk": risk}
+        if not allow_push(now=now, risk=risk, push_cfg=pcfg):
+            rec = dict(base)
+            rec["reason"] = "night"
+            out["deferred"].append(rec)
+            continue
+        try:
+            wait_min = max(0, int((now - float(it.get("clock_ts") or it.get("create_ts") or now)) // 60))
+        except Exception:
+            wait_min = 0
+        try:
+            lvl = int(it.get("level_now") or it.get("escalate_level") or 0)
+        except Exception:
+            lvl = 0
+        data = {
+            "ticket_id": ticket_id, "cplt_id": cid, "event": picked, "risk": risk,
+            "status": "unclaimed", "backlog": False, "escalate_level": lvl,
+            "wait_min": wait_min,
+            "first_due_at": str(it.get("first_due_at") or ""),
+            "claim_due_at": str(it.get("claim_due_at") or ""),
+            "dedup_key": "%s:%s" % (ticket_id, picked),
+        }
+        body = json.dumps({"type": WAKE_EVENT_TYPE, "data": data},
+                          ensure_ascii=False, separators=(",", ":"))
+        if dry_run:
+            rec = dict(base)
+            rec["dry_run"] = True
+            rec["body"] = body
+            out["sent"].append(rec)
+            continue
+        ok, err, did = post_wake(ws["url"], body, ws["secret"], timeout=ws["timeout"],
+                                 http_post=http_post, now=now)
+        with _WLOCK:
+            state = _load_state()
+            wst = state.get("wake")
+            for e in covered:
+                k = "%s:%s" % (ticket_id, e)
+                old = wst.get(k) if isinstance(wst.get(k), dict) else {}
+                wst[k] = {"st": "covered", "a": int(old.get("a") or 0), "at": int(now), "err": ""}
+            k = "%s:%s" % (ticket_id, picked)
+            old = wst.get(k) if isinstance(wst.get(k), dict) else {}
+            n = int(old.get("a") or 0) + 1
+            st2 = "sent" if ok else ("failed" if n >= retry_max else "retry")
+            wst[k] = {"st": st2, "a": n, "at": int(now), "id": did,
+                      "err": "" if ok else _sanitize_wake_err(err, ws["url"], ws["secret"])}
+            state["updated"] = int(now)
+            _save_state(state)
+        rec = dict(base)
+        rec.update({"ok": bool(ok), "status": st2, "attempts": n,
+                    "delivery_id": did, "error": err, "covered": covered})
+        if ok:
+            out["sent"].append(rec)
+        elif st2 == "failed":
+            out["failed"].append(rec)
+        else:
+            out["retry"].append(rec)
+    return out
+
+
 def process_all(now=None, dry_run=False, cfg=None, push_fn=None, push_cfg=None,
-                link_fn=None, check_pause=True):
-    """kefu_duty 每轮调用：存量摘要 + 投诉逐单推送/升级。"""
+                link_fn=None, check_pause=True, http_post=None, wake_cfg=None):
+    """kefu_duty 每轮调用：存量摘要 + 投诉逐单推送/升级 + BOT 唤醒 webhook。"""
     now = _now(now)
     if check_pause and not dry_run:
         try:
             if os.path.exists(os.path.join(getattr(kw, "ST_DIR", "/root/kefu_ops/state"), "pause")):
                 return {"paused": True, "summary": {"status": "paused"},
                         "complains": {"pushed": [], "failed": [], "retry": [], "deferred": []},
+                        "wake": _empty_wake("paused"),
                         "counts": {"pushed": 0, "failed": 0, "retry": 0, "deferred": 0,
-                                   "summary": "paused"}}
+                                   "summary": "paused", "wake_sent": 0, "wake_failed": 0,
+                                   "wake_status": "paused"}}
         except Exception:
             pass
     root = cfg if isinstance(cfg, dict) and cfg else _load_root_cfg()
@@ -467,10 +712,14 @@ def process_all(now=None, dry_run=False, cfg=None, push_fn=None, push_cfg=None,
                         root_cfg=root, link_fn=link_fn)
     c = process_complaints(now=now, dry_run=dry_run, push_fn=push_fn, push_cfg=pcfg,
                            root_cfg=root, link_fn=link_fn)
+    w = process_wakes(now=now, dry_run=dry_run, root_cfg=root, push_cfg=pcfg,
+                      http_post=http_post, wake_cfg=wake_cfg)
     counts = {"pushed": len(c.get("pushed") or []), "failed": len(c.get("failed") or []),
               "retry": len(c.get("retry") or []), "deferred": len(c.get("deferred") or []),
-              "summary": s.get("status")}
-    return {"paused": False, "summary": s, "complains": c, "counts": counts}
+              "summary": s.get("status"),
+              "wake_sent": len(w.get("sent") or []), "wake_failed": len(w.get("failed") or []),
+              "wake_status": w.get("status")}
+    return {"paused": False, "summary": s, "complains": c, "wake": w, "counts": counts}
 
 
 # ---------------------------------------------------------------- 会话待办（human_queue）
