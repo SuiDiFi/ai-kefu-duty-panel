@@ -82,6 +82,10 @@ try:
     import push_fmt                            # noqa: F401  微信推送免密直链的短链跳转
 except Exception:
     push_fmt = None
+try:
+    import complain_queue as cpltq             # noqa: F401  PR-A 投诉待办投影 / SLA / 认领
+except Exception:
+    cpltq = None
 from panel_mall import (  # noqa: F401
     _esc_sql, db_write, sync_speech, speech_list,
     speech_edit, speech_del, _sess_of, customer_info,
@@ -1656,7 +1660,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, complains(status=(q.get("status") or ["0"])[0],
                                                 page=(q.get("page") or ["1"])[0],
                                                 limit=(q.get("limit") or ["30"])[0],
-                                                kw=(q.get("q") or [""])[0]))
+                                                kw=(q.get("q") or [""])[0],
+                                                flt=(q.get("flt") or [""])[0]))
             except Exception as e:
                 return self._send(200, {"items": [], "total": 0, "wait": 0, "error": str(e)[:200]})
         if p == "/api/complain":
@@ -1665,6 +1670,18 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 it = None
             return self._send(200, {"item": it, "error": "" if it else "找不到这条投诉"})
+        if p == "/api/complain_counts":
+            # PR-A：导航角标 / 全局告急横幅用（读投影，最多每 30s 查一次商城库）
+            try:
+                if cpltq is None:
+                    return self._send(200, {"ok": False, "error": "投诉投影模块未加载"})
+                cpltq.sync_if_due()
+                c = cpltq.counts()
+                if c.get("backlog_open"):
+                    c["backlog_summary"] = cpltq.backlog_summary()
+                return self._send(200, {"ok": True, "counts": c})
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/demands":
             try:
                 return self._send(200, {"items": demands()})
@@ -1916,7 +1933,69 @@ class H(BaseHTTPRequestHandler):
             ok, detail = complain_reply(aid, b.get("text"), b.get("status"))
             # P2-1：回复会改投诉状态/线程，相关缓存失效
             cache_clear("open_cplts", "complain_wait")
+            # PR-A：回复后立刻回读投影（首响/挂起/结单/末条来源都变了）
+            if ok and cpltq is not None:
+                try:
+                    cpltq.sync_from_db()
+                except Exception:
+                    pass
             return self._send(200, {"ok": bool(ok), "detail": str(detail)})
+        if p == "/api/complain_claim":
+            try:
+                _ok, _msg = ops_gate(b)
+                if not _ok:
+                    return self._send(200, {"ok": False, "detail": _msg})
+                if cpltq is None:
+                    return self._send(200, {"ok": False, "error": "投诉投影模块未加载"})
+                actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
+                res = cpltq.claim(str(b.get("id") or b.get("cplt_id") or ""), actor=actor,
+                                  lock_ver=b.get("lock_ver"),
+                                  admin_reassign=bool(b.get("admin_reassign")))
+                if res.get("ok"):
+                    cache_clear("open_cplts", "pending_actions")
+                return self._send(200, res)
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/complain_release":
+            try:
+                _ok, _msg = ops_gate(b)
+                if not _ok:
+                    return self._send(200, {"ok": False, "detail": _msg})
+                if cpltq is None:
+                    return self._send(200, {"ok": False, "error": "投诉投影模块未加载"})
+                actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
+                res = cpltq.release(str(b.get("id") or b.get("cplt_id") or ""), actor=actor,
+                                    reason=str(b.get("reason") or ""), lock_ver=b.get("lock_ver"),
+                                    admin_release=bool(b.get("admin_release")))
+                if res.get("ok"):
+                    cache_clear("open_cplts", "pending_actions")
+                return self._send(200, res)
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
+        if p == "/api/complain_progress":
+            try:
+                _ok, _msg = ops_gate(b)
+                if not _ok:
+                    return self._send(200, {"ok": False, "detail": _msg})
+                if cpltq is None:
+                    return self._send(200, {"ok": False, "error": "投诉投影模块未加载"})
+                actor = sess_user(self._cookie("kf_sid")) or str(AUTH.get("user") or "panel")
+                nodv = b.get("needs_owner_decision")
+                if not isinstance(nodv, bool):
+                    nodv = None
+                res = cpltq.progress(str(b.get("id") or b.get("cplt_id") or ""), actor=actor,
+                                     lock_ver=b.get("lock_ver"),
+                                     status=str(b.get("status") or ""),
+                                     note=str(b.get("note") or ""),
+                                     owner_summary=str(b.get("owner_summary") or ""),
+                                     needs_owner_decision=nodv,
+                                     risk=b.get("risk"),
+                                     admin_override=bool(b.get("admin_override")))
+                if res.get("ok"):
+                    cache_clear("open_cplts", "pending_actions")
+                return self._send(200, res)
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)[:160]})
         if p == "/api/model_save":
             ok, detail = model_save(b.get("id"), b.get("enabled"), b.get("base_url"),
                                     b.get("model"), b.get("timeout"), b.get("api_key"))
