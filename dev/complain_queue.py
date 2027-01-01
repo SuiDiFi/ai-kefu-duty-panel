@@ -211,7 +211,7 @@ def _empty_item(now=None):
         "escalate_level": 0, "stale_due_at": "",
         "first_reply_ts": 0, "last_customer_ts": 0, "last_kefu_ts": 0,
         "last_msg_from": "", "other_replied": False,
-        "notified_levels": [], "push_fail": 0,
+        "notified_levels": [], "push_fail": 0, "push_state": {},
         "soothe_count": 0, "last_soothe_ts": 0, "last_soothe_msg_id": 0,
         "group_key": "", "linked_session_uid": "",
         "closed_at": "", "closed_by": "", "close_reason": "",
@@ -252,6 +252,8 @@ def _norm_item(raw, now=None):
         it["sla_class"] = "normal"
     nl = it.get("notified_levels")
     it["notified_levels"] = list(nl) if isinstance(nl, (list, tuple)) else []
+    pst = it.get("push_state")
+    it["push_state"] = dict(pst) if isinstance(pst, dict) else {}
     for k in ("owner_summary", "note", "close_reason", "assignee", "claimed_at",
               "closed_at", "closed_by", "created_at", "updated_at", "last_actor",
               "owner_role", "group_key", "linked_session_uid",
@@ -335,6 +337,20 @@ def _public_item(it, now=None):
     elif is_open:
         lvl = int(it.get("escalate_level") or 0)
     out["level_now"] = lvl
+    # PR-B：推送回执——失败重试用尽标红（push_failed），重试中标黄（push_retrying）
+    pst = out.get("push_state") if isinstance(out.get("push_state"), dict) else {}
+    pf, pr = [], []
+    for k in sorted(pst):
+        v = pst.get(k)
+        if not isinstance(v, dict):
+            continue
+        if v.get("st") == "failed":
+            pf.append(k)
+        elif v.get("st") == "retry":
+            pr.append(k)
+    out["push_failed"] = pf
+    out["push_retrying"] = pr
+    out["push_fail"] = len(pf)
     return out
 
 
@@ -762,6 +778,8 @@ def counts(now=None, items=None):
         "money_open": sum(1 for x in open_items if x.get("sla_class") == "money"),
         "backlog_open": sum(1 for x in open_items if x.get("backlog")),
         "claimed": sum(1 for x in open_items if x.get("status") in ("claimed", "waiting_owner")),
+        "push_failed": sum(1 for x in open_items if x.get("push_failed")),
+        "push_retrying": sum(1 for x in open_items if x.get("push_retrying")),
     }
     out["badge"] = out["need_first_reply"]
     out["overdue"] = sum(1 for x in open_items
@@ -795,6 +813,66 @@ def backlog_summary(proj=None, now=None):
             "全部已标 backlog，只发本条汇总，不逐条提醒/升级；请按值守台投诉页「存量」筛选逐单认领、"
             "回复或结单。" % (total, _int(bs.get("1") or 0), _int(bs.get("2") or 0),
                               _int(stats.get("money") or 0), age_txt))
+
+
+def backlog_stats(now=None):
+    """PR-B：存量统计（_meta.backlog_stats 优先，旧数据按当前投影重算）。"""
+    now = _now_ts(now)
+    proj = _load_raw()
+    meta = proj.get("_meta") or {}
+    stats = meta.get("backlog_stats")
+    if isinstance(stats, dict) and stats:
+        return dict(stats)
+    return _backlog_stats(proj.get("items") or {}, now)
+
+
+def note_push_result(cid, key, ok, error="", covered=False, max_attempts=3, now=None):
+    """PR-B 引擎推送回执（唯一写入口，供 sla_engine 调用）。
+
+    ok=True  → 写 push_state[key]={st:sent} 并把 key 追加进 notified_levels（去重）；
+    covered  → 被更高档事件覆盖，不推送，记 st:covered（不再补发）；
+    失败     → attempts+1，未达上限 st:retry（下轮重试），达上限 st:failed（面板标红）。
+    只改本机投影，不写商城库、不发消息。
+    """
+    cid = _cid_of(cid)
+    key = str(key or "").strip()
+    if not cid or not key:
+        return {"ok": False, "error": "bad args"}
+    now = _now_ts(now)
+    max_attempts = max(1, _int(max_attempts or 3))
+    with _locked():
+        proj = _load_raw()
+        items = proj["items"]
+        cur = items.get(_item_key(cid))
+        if not isinstance(cur, dict):
+            return {"ok": False, "error": "not found"}
+        cur = _norm_item(cur, now)
+        pst = dict(cur.get("push_state") or {})
+        rec = pst.get(key) if isinstance(pst.get(key), dict) else {}
+        if str(rec.get("st") or "") == "sent":
+            return {"ok": True, "state": "sent", "skip": True,
+                    "attempts": _int(rec.get("a") or 0)}
+        n = _int(rec.get("a") or 0)
+        if covered:
+            rec = {"st": "covered", "a": n, "at": int(now), "err": ""}
+        elif ok:
+            n += 1
+            rec = {"st": "sent", "a": n, "at": int(now), "err": ""}
+            nl = list(cur.get("notified_levels") or [])
+            if key not in nl:
+                nl.append(key)
+            cur["notified_levels"] = nl
+        else:
+            n += 1
+            st = "failed" if n >= max_attempts else "retry"
+            rec = {"st": st, "a": n, "at": int(now), "err": _mask(error or "", 80)}
+        pst[key] = rec
+        cur["push_state"] = pst
+        cur["updated_at"] = _now_str(now)
+        items[_item_key(cid)] = cur
+        _atomic_save(CPLT_Q, proj)
+        return {"ok": bool(ok), "state": rec["st"], "attempts": n,
+                "failed": rec["st"] == "failed"}
 
 
 # ---------------------------------------------------------------- 状态机（认领/释放/进度）

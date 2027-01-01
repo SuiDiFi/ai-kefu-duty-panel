@@ -685,29 +685,21 @@ ESC_LEVELS = [(30, "30分钟"), (120, "2小时"), (360, "6小时"), (1440, "24�
 
 
 def hq_escalate(cfg, uid, e):
-    """到点就升级推送一次；返回本轮应处的档位序号。"""
-    waited = (time.time() - float(e.get("ts", time.time()))) / 60.0
+    """兼容入口（PR-B 起委托）：只返回当前应处档位，不再推送/不再写 tier。
+
+    升级推送已收口到 kefu_duty.py → sla_engine.py（唯一升级写入者）：
+    由 systemd timer 每 10 分钟统一按 SLA 推送（clawbot 主通道）、成功才记账、
+    失败重试并在面板标红，避免消息热路径与定时任务双推/重复打扰。
+    """
+    try:
+        waited = (time.time() - float((e or {}).get("ts", time.time()))) / 60.0
+    except Exception:
+        return int((e or {}).get("tier", 0) or 0)
     tier = 0
     for i, (mins, _) in enumerate(ESC_LEVELS):
         if waited >= mins:
             tier = i + 1
-    if tier <= int(e.get("tier", 0)):
-        return int(e.get("tier", 0))
-    label = ESC_LEVELS[tier - 1][1]
-    notify(cfg, "人工兜底·%s未接管" % label, e.get("uid", uid), e.get("last_msg", ""),
-           ["【等待】%s（%.0f 分钟）" % (label, waited),
-            "【原因】%s" % (e.get("reason", "") or "-"),
-            "【客户最后一句】%s" % (e.get("last_msg", "") or "-"),
-            "【状态】AI 已让位，等你接手；AI 不再用安抚话术刷屏",
-            "【处理入口】https://m.taojing.xyz/kefukss/kefu/pc",
-            "【销账】处理完到 https://kf.monshop.cn 点已处理"])
-    d = hq_all()
-    if str(uid) in d:
-        d[str(uid)]["tier"] = tier
-        d[str(uid)]["last_push_ts"] = time.time()
-        _hq_save(d)
-    log("  -> escalate uid=%s tier=%d waited=%.0fmin" % (uid, tier, waited))
-    return tier
+    return max(tier, int((e or {}).get("tier", 0) or 0))
 
 
 # ---------------- 售后分析卡（ai/aftersale.py 接线层） ----------------

@@ -3638,7 +3638,7 @@ async function sessSend(){
 /* ---------- 投诉工单（商城「订单 → 投诉管理」） ----------
    读：面板后端只读查本机库；写：只走商城后台官方接口 /airuan/complain/dual，
    和后台页面点「提交处理」是同一条链路，不会绕过商城自己的业务逻辑。 */
-var __cplt={items:[],total:0,wait:0,page:1,limit:30,id:0,q:'',st:0,flt:'',it:null,counts:{}};
+var __cplt={items:[],total:0,wait:0,page:1,limit:30,id:0,q:'',st:0,flt:'',it:null,counts:{},pin:0};
 var CPLT_FLTS=[['','全部 SLA'],['unclaimed','未认领'],['overdue','逾期'],['money','资金类'],['suspended','处理中挂起'],['backlog','存量'],['claimed','已认领']];
 function cpltFmtLeft(sec){sec=Math.max(0,Math.floor(+sec||0));
  if(sec<60)return sec+' 秒';
@@ -3673,6 +3673,8 @@ function cpltSlaTags(x){
   h+=pill('首响剩 '+cpltFmtLeft(Math.max(0,left)),left<=180?'wn':'');
  }
  if(+x.level_now>0)h+=pill('L'+x.level_now,'dn');
+ if(x.push_failed&&x.push_failed.length)h+=pill('推送失败'+(x.push_failed.length>1?(' '+x.push_failed.length):''),'dn solid');
+ else if(x.push_retrying&&x.push_retrying.length)h+=pill('推送重试中','wn');
  if(x.other_replied&&qs!=='claimed'&&qs!=='waiting_owner')h+=pill('其他渠道已回','');
  return h;}
 function cpltSlaLine(x){
@@ -3690,6 +3692,8 @@ function cpltSlaLine(x){
   p.push(x.escalate_at?('下次升级 '+x.escalate_at):'已达最高升级档');
  }
  if(+x.level_now>0)p.push('当前升级档 L'+x.level_now);
+ if(x.push_failed&&x.push_failed.length)p.push('推送失败：'+x.push_failed.join('、')+'（已重试仍未送达，请人工确认）');
+ else if(x.push_retrying&&x.push_retrying.length)p.push('推送重试中：'+x.push_retrying.join('、'));
  if(x.backlog)p.push('存量投诉（上线前未结，不触发新投诉提醒/升级）');
  return p.join(' · ');}
 var CPLT_ST=[[0,'全部'],[1,'等待处理'],[2,'正在处理'],[3,'处理完成'],[4,'终止售后']];
@@ -3705,22 +3709,22 @@ function cpltShort(s){
  s=String(s||'');if(s.length<16)return '';
  var y=s.slice(0,4),n=new Date();
  return (y===String(n.getFullYear())?s.slice(5,16):s.slice(2,16));}
-function cpltSetQ(v){__cplt.q=v||'';__cplt.page=1;loadCplt();}
-function cpltSetSt(v){__cplt.st=+v||0;if(__cplt.st===3||__cplt.st===4)__cplt.flt='';__cplt.page=1;loadCplt();}
+function cpltSetQ(v){__cplt.pin=0;__cplt.q=v||'';__cplt.page=1;loadCplt();}
+function cpltSetSt(v){__cplt.pin=0;__cplt.st=+v||0;if(__cplt.st===3||__cplt.st===4)__cplt.flt='';__cplt.page=1;loadCplt();}
 function cpltSetFlt(v){v=String(v||'');if(v==='open')v='';
  if(__cplt.flt===v)v='';
- __cplt.flt=v;if(v&&(__cplt.st===3||__cplt.st===4))__cplt.st=0;__cplt.page=1;loadCplt();}
-function cpltSetP(v){__cplt.page=Math.max(1,+v||1);loadCplt();}
+ __cplt.pin=0;__cplt.flt=v;if(v&&(__cplt.st===3||__cplt.st===4))__cplt.st=0;__cplt.page=1;loadCplt();}
+function cpltSetP(v){__cplt.pin=0;__cplt.page=Math.max(1,+v||1);loadCplt();}
 function paintCpltBadge(){
  var c=__cplt.counts||{};
  var el=document.getElementById('c-cplt');if(el)el.textContent=(c.badge!=null?c.badge:(__cplt.wait||0));
  var dn=document.getElementById('d-cplt');if(dn)dn.style.display=((+c.badge||0)>0)?'':'none';
  var gb=document.getElementById('cplt_global');
  if(gb){
-  var att=+c.overdue_first||0,attc=+c.overdue_claim||0,stale=+c.stale_overdue||0,money=+c.money_open||0;
-  if(att>0||attc>0||stale>0){
+  var att=+c.overdue_first||0,attc=+c.overdue_claim||0,stale=+c.stale_overdue||0,money=+c.money_open||0,pf=+c.push_failed||0;
+  if(att>0||attc>0||stale>0||pf>0){
    gb.innerHTML='<b>投诉告急</b>：首响逾期 '+att+' 条 · 认领逾期 '+attc+' 条 · 跟进逾期 '+stale+' 条'+
-    (money>0?(' · 资金类未结 '+money+' 条'):'')+'，点击去「投诉工单」处理。';
+    (money>0?(' · 资金类未结 '+money+' 条'):'')+(pf>0?(' · 推送失败 '+pf+' 条'):'')+'，点击去「投诉工单」处理。';
    gb.className='cglob on';
   }else{gb.className='cglob';gb.innerHTML='';}
  }
@@ -3729,7 +3733,7 @@ async function loadCpltBadge(){
  try{var d=await api('/api/complain_counts');if(!d||!d.ok)return;
   __cplt.counts=d.counts||__cplt.counts||{};paintCpltBadge();}catch(e){}
 }
-function pickCplt(id){__cplt.id=+id;__cplt.it=null;
+function pickCplt(id){__cplt.pin=0;__cplt.id=+id;__cplt.it=null;
  var tx=document.getElementById('cplt_tx');if(tx)tx.value='';
  renderCplt();loadCpltOne(__cplt.id);}
 async function loadCplt(){
@@ -3745,7 +3749,7 @@ async function loadCplt(){
     否则右栏一直停在一条看不见的投诉上（点回复会回复错人） */
  var _has=false;for(var _i=0;_i<__cplt.items.length;_i++)if(+__cplt.items[_i].id===+__cplt.id)_has=true;
  if(!__cplt.items.length)__cplt.id=0;
- else if(!_has)__cplt.id=+__cplt.items[0].id;
+ else if(!_has&&!(__cplt.pin&&+__cplt.pin===+__cplt.id))__cplt.id=+__cplt.items[0].id;
  renderCplt();
  if(__cplt.id)loadCpltOne(__cplt.id);
 }
@@ -6018,7 +6022,7 @@ function wbDetail(){
   :'<span class="m" style="margin-left:0">左侧选一位客户开始处理</span>';
  wbPaintConv();}
 /* 工作台里想看独立投诉页（筛选/翻页/全量）时的入口 */
-function goCplt(id){go('cplt');__cplt.q='';__cplt.st=0;__cplt.flt='';__cplt.page=1;__cplt.id=+id||0;
+function goCplt(id){go('cplt');__cplt.pin=0;__cplt.q='';__cplt.st=0;__cplt.flt='';__cplt.page=1;__cplt.id=+id||0;
  loadCplt();loadCpltOne(__cplt.id);}
 function wbPaintConv(){
  var cb=document.getElementById('wb_cb');if(!cb)return;
@@ -7164,6 +7168,12 @@ applySkin();initSide();initSkel();uiBoot();loadMe();/* 2026-10-21：数据大屏
    仍保留"记住上次停留位置"——他点去处理台后刷新会回到处理台，不打断工作流；
    但**首次进入/没记录过**时直接进大屏。 */
 go(lsGet('lastTab','big'));refresh();
+/* PR-B：投诉详情短链落地 /cplt/<id> → 切到投诉页并选中该单（pin 防止自动跳到列表第一条） */
+(function(){try{var m=(location.pathname||'').match(/^\/cplt\/(\d+)\/?$/);if(!m)return;
+ var cid=+m[1];if(!(cid>0))return;
+ try{history.replaceState(null,'','/');}catch(e){}
+ go('cplt');__cplt.pin=cid;__cplt.q='';__cplt.st=0;__cplt.flt='';__cplt.page=1;__cplt.id=cid;loadCplt();
+}catch(e){}})();
 __poll=setInterval(refresh,15000);sseStart();opsOpen(lsGet('opsOpen',0)?1:0);opsPaint();
 setTimeout(function(){if(!__lastAt&&!__err){paintSvcFooter(null,'首次检查超时');}},12000);
 /* ===== AI 智能数据大屏（2026-10-21）=====

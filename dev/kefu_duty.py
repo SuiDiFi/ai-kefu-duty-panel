@@ -32,6 +32,10 @@ try:
     import complain_queue  # noqa: E402  PR-A: 投诉待办投影同步（只读商城库）
 except Exception:
     complain_queue = None
+try:
+    import sla_engine  # noqa: E402  PR-B: 统一升级引擎与微信推送（唯一推送写入者）
+except Exception:
+    sla_engine = None
 
 BASE = kw.BASE
 ST = kw.ST_DIR
@@ -291,6 +295,11 @@ def main():
                 if archive_queue_item(qfull, "human-replied"):
                     raw_queue.pop(uid, None)
                     queue_changed = True
+                    if sla_engine is not None:
+                        try:
+                            sla_engine.forget_session(uid)
+                        except Exception:
+                            pass
             continue
 
         waited = int((now - t["ts"]) / 60)
@@ -353,13 +362,57 @@ def main():
                     t["user_msg"] or "-", last_customer_msg(uid, kefu_ids) or "-", WORKBENCH)))
         if args.dry_run:
             log("[dry-run] would push stage=%d | %s\n%s" % (stage, title, body))
+        elif sla_engine is not None:
+            # PR-B：统一经 sla_engine 推送（clawbot 主通道 + 工作时段/夜间资金规则 + 成功才记账 + 失败重试）
+            _srisk = "money" if str(meta.get("risk") or "").lower() == "money" else "normal"
+            pres = sla_engine.push_session(uid, stage, title, body, risk=_srisk, now=now)
+            if pres.get("ok"):
+                notified[uid] = stage
+            if not pres.get("deferred") and not pres.get("skip"):
+                log("escalate uid=%s stage=%d waited=%smin push=%s status=%s attempts=%s err=%s"
+                    % (uid, stage, waited, pres.get("ok"), pres.get("status"),
+                       pres.get("attempts"), pres.get("error") or "-"))
+            elif pres.get("skip") and pres.get("status") == "failed" and not args.dry_run:
+                log("escalate uid=%s stage=%d push=FAILED (max attempts, see state/sla_engine.json)"
+                    % (uid, stage))
         else:
             ok = kw.push_via_serverchan_skill(
                 title, body, json.dumps({"tags": "售后|待接管"}, ensure_ascii=False))
-            notified[uid] = stage
+            if ok:
+                notified[uid] = stage
             log("escalate uid=%s stage=%d waited=%smin push=%s" % (uid, stage, waited, ok))
 
     _cres, _ccounts, _csummary = sync_complains(args.dry_run, now=now)
+    # PR-B：统一升级引擎——存量摘要（1 条）+ 投诉逐单推送/升级（唯一推送写入者）
+    _eres = {}
+    if sla_engine is not None:
+        try:
+            _eres = sla_engine.process_all(now=now, dry_run=args.dry_run)
+            if _eres.get("paused"):
+                log("sla push skipped: pause flag present")
+            elif not args.dry_run:
+                _ec_c = _eres.get("complains") or {}
+                for _r in (_ec_c.get("pushed") or []):
+                    log("complain push: %s event=%s ok=True covered=%s"
+                        % (_r.get("ticket_id"), _r.get("event"), ",".join(_r.get("covered") or []) or "-"))
+                for _r in (_ec_c.get("retry") or []):
+                    log("complain push RETRY: %s event=%s status=%s attempts=%s err=%s"
+                        % (_r.get("ticket_id"), _r.get("event"), _r.get("status"),
+                           _r.get("attempts"), _r.get("error") or "-"))
+                for _r in (_ec_c.get("failed") or []):
+                    log("complain push FAILED: %s event=%s attempts=%s err=%s (panel red)"
+                        % (_r.get("ticket_id"), _r.get("event"), _r.get("attempts"), _r.get("error") or "-"))
+                _s = _eres.get("summary") or {}
+                if not _s.get("skip") and _s.get("status") in ("sent", "retry", "failed"):
+                    log("complain summary push: status=%s attempts=%s err=%s"
+                        % (_s.get("status"), _s.get("attempts"), _s.get("error") or "-"))
+            elif args.dry_run:
+                _ec_c = _eres.get("complains") or {}
+                for _r in (_ec_c.get("pushed") or []):
+                    log("[dry-run] would push complaint %s event=%s | %s"
+                        % (_r.get("ticket_id"), _r.get("event"), _r.get("title") or ""))
+        except Exception as e:
+            log("sla engine fail: %r" % (e,))
     if not args.dry_run:
         if queue_changed:
             try:
@@ -374,6 +427,8 @@ def main():
             todo_doc["complains"] = _ccounts
         if _csummary:
             todo_doc["complain_summary"] = _csummary
+        if _eres:
+            todo_doc["sla_push"] = _eres.get("counts") or {}
         kw.save_json(TODO, todo_doc)
     log("scan done: transfers=%d todo=%d%s" % (len(trs), len(todo), " [dry-run]" if args.dry_run else ""))
     for it in todo:

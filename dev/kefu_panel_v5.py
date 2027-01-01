@@ -1470,8 +1470,15 @@ class H(BaseHTTPRequestHandler):
                 _ok, _who = magic_link.verify(_mg)
                 if _ok:
                     _tok = sess_new(AUTH["user"])
+                    # PR-B：可选站内安全落地路径（如 /cplt/123）；非法/缺省回退 "/"
+                    _nxt = (parse_qs(urlparse(self.path).query or "").get("next") or [""])[0]
+                    try:
+                        _loc = push_fmt.safe_next(_nxt) if push_fmt is not None else ""
+                    except Exception:
+                        _loc = ""
+                    _loc = _loc or "/"
                     self.send_response(302)
-                    self.send_header("Location", "/")
+                    self.send_header("Location", _loc)
                     self.send_header("Set-Cookie",
                                      "kf_sid=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d"
                                      % (_tok, SESS_TTL))
@@ -1499,7 +1506,8 @@ class H(BaseHTTPRequestHandler):
         q = parse_qs(urlparse(self.path).query or "")
         if p.startswith("/static/"):
             return self._static(p)
-        if p in ("/", "/index.html"):
+        if p in ("/", "/index.html") or (p.startswith("/cplt/") and p[6:].strip("/").isdigit()):
+            # PR-B：/cplt/<id> 为投诉详情深链落地（前端启动时读取 pathname 并选中该单）
             return self._send(200, page_html(), "text/html; charset=utf-8")
         if p == "/api/overview":
             ov = overview()
