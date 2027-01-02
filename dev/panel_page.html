@@ -7795,29 +7795,34 @@ function updSteps(phase){
  return '<div class="upd-steps">'+UPD_STEPS.map(function(x,i){
   var cls=(bad&&i>=(cur<0?0:cur))?'bad':(cur<0?'':(i<cur?'ok':(i===cur?'on':'')));
   return '<span class="upd-step '+cls+'">'+(i+1)+'. '+S(x[1])+'</span>';}).join('')+'</div>';}
+function updChannelWarn(st){
+ var w=(st&&st.check_warning)?String(st.check_warning):'';
+ if(!w)return '';
+ return '<div class="upd-banner warn"><b>拉取通道提示</b> · '+S(w)+
+  '<br>主通道（当前 origin 代理/默认线路）不可用时，引擎会自动探测可用线路回退；反复出现请检查服务器到 GitHub/代理的网络。</div>';}
 function updBanner(st){
  st=st||{};
- var a=st.alert;
+ var a=st.alert, w=updChannelWarn(st);
  if(a)return '<div class="upd-banner bad"><b>更新告警 · 需人工介入</b><br>'+S(a.detail||'更新失败')+
   '<br>'+S(a.at||'')+' · '+S(a.system||'')+'<div style="margin-top:var(--s2)">'+
   '<button class="btn sm" onclick="updAck()">我已知晓，清除告警</button></div></div>';
- if(st.running)return '<div class="upd-banner warn"><b>正在更新…</b> '+S(st.phase||'')+
+ if(st.running)return w+'<div class="upd-banner warn"><b>正在更新…</b> '+S(st.phase||'')+
   ' · 目标 '+S(st.to_sha||st.pr||'—')+'<br>'+updSteps(st.phase)+'</div>';
- if(st.phase==='rolled_back')return '<div class="upd-banner warn"><b>更新失败，已自动回滚</b> · '+S(st.last_detail||'')+
+ if(st.phase==='rolled_back')return w+'<div class="upd-banner warn"><b>更新失败，已自动回滚</b> · '+S(st.last_detail||'')+
   '<br>备份点 '+S(st.backup_tag||'—')+'<br>'+updSteps(st.phase)+'</div>';
- if(st.phase==='failed')return '<div class="upd-banner bad"><b>更新失败且未自动恢复</b> · '+S(st.last_detail||'')+
+ if(st.phase==='failed')return w+'<div class="upd-banner bad"><b>更新失败且未自动恢复</b> · '+S(st.last_detail||'')+
   '<br>备份点 '+S(st.backup_tag||'—')+'<br>'+updSteps(st.phase)+'</div>';
- if(st.has_update)return '<div class="upd-banner new"><b>发现新版本 '+S(st.latest_version||'（未标注版本）')+'</b>'+
+ if(st.has_update)return w+'<div class="upd-banner new"><b>发现新版本 '+S(st.latest_version||'（未标注版本）')+'</b>'+
   ' · 目标提交 <span class="upd-mono">'+S(st.latest_sha||'—')+'</span> · '+S(st.latest_at||'—')+
   '<br>'+S(st.latest_msg||'')+
   '<div style="margin-top:var(--s2)"><button class="btn pri sm" onclick="updStart()">立即更新到最新版本</button> '+
   '<button class="btn sm" onclick="loadUpdate(true)">重新检查</button></div></div>';
- if(st.diverged)return '<div class="upd-banner bad"><b>本地分支与远端分叉</b> · 无法自动快进更新，请先人工处理服务器仓库。</div>';
- if(st.check_error)return '<div class="upd-banner warn"><b>检查更新失败</b> · '+S(st.check_error)+
+ if(st.diverged)return w+'<div class="upd-banner bad"><b>本地分支与远端分叉</b> · 无法自动快进更新，请先人工处理服务器仓库。</div>';
+ if(st.check_error)return w+'<div class="upd-banner warn"><b>检查更新失败</b> · '+S(st.check_error)+
   '<br>当前展示的是上次成功拉取的远端信息，可点「立即检查」重试。</div>';
- if(st.phase==='success')return '<div class="upd-banner ok"><b>上次更新成功</b> · '+S(st.last_detail||'')+
+ if(st.phase==='success')return w+'<div class="upd-banner ok"><b>上次更新成功</b> · '+S(st.last_detail||'')+
   '<br>'+updSteps('health')+'</div>';
- return '<div class="upd-banner">当前版本 '+S(st.version||'未标注版本')+' · 提交 '+S(st.head||'—')+
+ return w+'<div class="upd-banner">当前版本 '+S(st.version||'未标注版本')+' · 提交 '+S(st.head||'—')+
   ' · 已是最新（分支 '+S(st.branch||'—')+'）。所有改动必须先提 PR，合并后在这里点「更新」。</div>';}
 function renderUpdate(){
  var b=document.getElementById('t-update');if(!b)return;
@@ -7874,6 +7879,11 @@ function updPaint(){
   else res=pill('状态未知','');
   var verNote='';
   if((st.version_cmp===0||(st.latest_version&&st.version&&st.latest_version===st.version))&&st.has_update)verNote=' '+pill('同版本号有新提交（版本号未递增）','wn');
+  var ch=st.fetch_channel||null,chHtml='';
+  if(ch){
+   var chP=ch.primary_ok?pill('主通道正常','ok'):((ch.fallback_used&&ch.ok)?pill('主通道异常 · 已切备用线路'+(ch.fallback_ip?(' '+ch.fallback_ip):''),'wn'):pill('主通道与备用线路均失败','dn'));
+   chHtml=chP+(ch.at?' '+S(ch.at):'');
+  }else chHtml=pill('尚无记录','');
   tgt.innerHTML=
    '<div class="svc"><span>当前版本</span><span class="upd-mono">'+S(st.version||'未标注版本')+'</span></div>'+
    '<div class="svc wrap"><span>当前提交</span><span><span class="upd-mono">'+S(st.head||'—')+'</span>'+(st.head_msg?' · '+S(st.head_msg):'')+'</span></div>'+
@@ -7881,7 +7891,9 @@ function updPaint(){
    '<div class="svc wrap"><span>最新提交</span><span><span class="upd-mono">'+S(st.latest_sha||'—')+'</span>'+(st.latest_msg?' · '+S(st.latest_msg):'')+'</span></div>'+
    '<div class="svc"><span>提交时间</span><span class="upd-mono">'+S(st.latest_at||'—')+'</span></div>'+
    '<div class="svc"><span>检查结果</span><span>'+res+'</span></div>'+
-   '<div class="svc wrap"><span>上次检查</span><span>'+S(st.checked_at||'—')+(st.check_error?' · '+S(st.check_error):'')+'</span></div>';
+   '<div class="svc wrap"><span>上次检查</span><span>'+S(st.checked_at||'—')+(st.check_error?' · '+S(st.check_error):'')+'</span></div>'+
+   '<div class="svc wrap"><span>拉取通道</span><span>'+chHtml+
+   (st.check_warning?'<br>'+S(st.check_warning):'')+'</span></div>';
  }
  var goBtn=document.getElementById('upd_go');
  if(goBtn){

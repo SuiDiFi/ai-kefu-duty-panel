@@ -3,6 +3,13 @@
 > 更新页的「版本号 / 升级说明」读本文件。每次发版在顶部加一段，面板热读（无需重启）。
 > 格式：`## vX.Y` 一行 + 下面若干 `- ` 要点。只展示最上面一段。
 
+## v5.8
+
+- 2027-01-02 发布：系统更新拉取通道加固——不再依赖 `http.curloptresolve` 单 IP pin，候选 IP 池可配置并运行时动态探测刷新，代理/主通道失效时更新页与接口给出明确提示
+- 主通道仍优先使用仓库当前 origin 配置；主通道失败后，回退候选池可由线上 `state/system_update.json` 的 `fetch_fallback_ips` 覆盖（默认内置 9 个），按 `fetch_probe_ttl_sec`（默认 1800 秒，<=0 每次刷新）并发探测候选 IP 的可用性与耗时（单次/整轮超时均可配），优先尝试最近可用线路，真实 fetch 成功后写回 `state/system_update_fetch_ips.json` 供后续优先使用；每次回退使用命令级 `-c http.curloptresolve=...` 显式携带当次 IP，覆盖仓库旧 pin，不再依赖持久化单 IP
+- 代理通道失效明确提示：最近一次拉取的主通道状态记录到 `state/system_update_channel.json`；主通道失败但备用线路成功时日志记 warn、`/api/update/status` 返回 `check_warning` 与 `fetch_channel`，更新页顶部显示「拉取通道提示」横幅并在「检查更新」卡片列出拉取通道状态；主通道恢复后提示自动清除
+- 继承 v5.7：代理 URL 自动解析回源直连 GitHub 回退、显式 refspec；继承 v5.6 页面/版本号门禁、PR-C 投诉 BOT feed 与 webhook 唤醒（未配置静默 disabled）、PR-D 固定模板自动安抚（已开启，热关闭键 `auto_soothe_enabled=false`）；继承 v5.5 短链等既有能力
+
 ## v5.7
 
 - 2027-01-02 发布：系统更新拉取回退加固（修复 origin 使用 ghproxy 等 GitHub 代理时回退失效的问题；旧引擎点更新卡住时不再让店主反复输口令）

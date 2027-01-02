@@ -84,6 +84,8 @@ try:
     U.STATE_FILE = os.path.join(U.ST, "system_update_state.json")
     U.LOG_FILE = os.path.join(U.ST, "system_update.log")
     U.ALERT_FILE = os.path.join(U.ST, "system_update_alert.json")
+    U.FETCH_IPS_FILE = os.path.join(U.ST, "system_update_fetch_ips.json")
+    U.FETCH_CHANNEL_FILE = os.path.join(U.ST, "system_update_channel.json")
     os.makedirs(U.ST, exist_ok=True)
     with open(U.CFG_FILE, "w", encoding="utf-8") as f:
         json.dump({"enabled": True, "repo_dir": REPO, "branch": "master",
@@ -364,12 +366,20 @@ try:
         U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
         err_p = U._fetch_remote(cfg_t, force=True, budget=12.0)
         assert err_p == "", err_p
-        fb = [c for c in calls if "http.curloptresolve=github.com:443:" + first_ip in c]
+        fb = [c for c in calls if "fetch" in c and "http.curloptresolve=github.com:443:" + first_ip in c]
         assert fb, calls
         c0 = fb[0]
         assert "fetch" in c0 and "https://github.com/SuiDiFi/ai-kefu-duty-panel.git" in c0, c0
         assert "+refs/heads/master:refs/remotes/origin/master" in c0, c0
         assert not any("ghproxy.net" in str(x) for x in c0), c0
+        # v5.8：主通道失败后先运行时探测（ls-remote），真实 fetch 成功的 IP 写入缓存与通道状态
+        assert any("ls-remote" in c for c in calls), calls
+        chv, chw = U._channel_view()
+        assert chv and chv["primary_ok"] is False and chv["fallback_used"] is True, chv
+        assert chv["fallback_ip"] == first_ip and chv["ok"] is True, chv
+        assert "主通道拉取失败" in chw and "备用线路" in chw, chw
+        ips_cache = U._read(U.FETCH_IPS_FILE, {})
+        assert ips_cache.get("ok") and ips_cache["ok"][0]["ip"] == first_ip, ips_cache
         # 非 GitHub 的自建 remote 不强行改直连，退回 remote 名回退
         U._git = lambda repo, *a, **kw: (0, "https://git.example.com/team/repo.git") if a[:2] == ("remote", "get-url") else (125, "timeout")
         assert U._direct_github_url(REPO, "origin") == ""
@@ -378,6 +388,86 @@ try:
     finally:
         U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR = old_git, old_last, old_err
     print("fetch proxy fallback ok")
+
+    # 3.10) v5.8：可配置 IP 池 + 运行时探测刷新 + 主通道异常提示/恢复清除 + 更新页提示
+    assert U._fallback_ip_pool({}) == list(U.FETCH_FALLBACK_IPS)
+    assert U._fallback_ip_pool({"fetch_fallback_ips": "10.0.0.1, 10.0.0.2;bad 10.0.0.1"}) == ["10.0.0.1", "10.0.0.2"]
+    assert U._fallback_ip_pool({"fetch_fallback_ips": ["bad", "999.1.1.1"]}) == list(U.FETCH_FALLBACK_IPS)
+    assert U._fallback_ip_pool({"fetch_fallback_ips": ["10.0.0.5"]}) == ["10.0.0.5"]
+    direct_url = "https://github.com/SuiDiFi/ai-kefu-duty-panel.git"
+    for _p in (U.FETCH_IPS_FILE, U.FETCH_CHANNEL_FILE):
+        try:
+            os.remove(_p)
+        except Exception:
+            pass
+    pool = ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+    calls = []
+
+    def _pool_git(repo, *a, **kw):
+        calls.append(a)
+        if a[:3] == ("remote", "get-url", "origin"):
+            return 0, "https://ghproxy.net/" + direct_url
+        if "ls-remote" in a:
+            if "http.curloptresolve=github.com:443:10.0.0.3" in a:
+                return 0, "sha\trefs/heads/master"
+            return 124, "timeout"
+        if "fetch" in a and "http.curloptresolve=github.com:443:10.0.0.3" in a:
+            return 0, "ok"
+        return 124, "timeout"
+
+    cfg_pool = {"repo_dir": REPO, "remote": "origin", "branch": "master",
+                "fetch_fallback_ips": "10.0.0.1,10.0.0.2,10.0.0.3",
+                "fetch_probe_timeout_sec": 0.5, "fetch_probe_total_sec": 1.0}
+    try:
+        U._git = _pool_git
+        U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
+        err_pool = U._fetch_remote(cfg_pool, force=True, budget=12.0)
+        assert err_pool == "", err_pool
+        probe_calls = [c for c in calls if "ls-remote" in c]
+        assert len(probe_calls) == 3 and all(any(ip in str(c) for c in probe_calls) for ip in pool), probe_calls
+        fetch_calls = [c for c in calls if "fetch" in c]
+        # 第 1 次是主通道 fetch origin；回退先试实时探测可用的 10.0.0.3，不使用内置池 IP
+        assert fetch_calls[0][:3] == ("fetch", "origin", "master"), fetch_calls[0]
+        assert "http.curloptresolve=github.com:443:10.0.0.3" in fetch_calls[1], fetch_calls[:3]
+        assert not any("140.82.116.3" in str(c) for c in calls), calls
+        cache = U._read(U.FETCH_IPS_FILE, {})
+        assert cache.get("ok") and cache["ok"][0]["ip"] == "10.0.0.3" and cache.get("direct") == direct_url, cache
+        chv, chw = U._channel_view()
+        assert chv["primary_ok"] is False and chv["fallback_used"] is True and chv["fallback_ip"] == "10.0.0.3", chv
+        assert "主通道拉取失败" in chw and "10.0.0.3" in chw, chw
+        st_page = U.status()
+        assert st_page.get("check_warning") == chw and st_page["fetch_channel"]["fallback_ip"] == "10.0.0.3", st_page.get("check_warning")
+        # 缓存 TTL 内不重复探测：第二次回退直接用缓存 IP
+        calls[:] = []
+        U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
+        err_pool2 = U._fetch_remote(cfg_pool, force=True, budget=12.0)
+        assert err_pool2 == "", err_pool2
+        assert not any("ls-remote" in c for c in calls), "TTL 内不应重复探测：%r" % calls[:3]
+        f2 = [c for c in calls if "fetch" in c]
+        assert "http.curloptresolve=github.com:443:10.0.0.3" in f2[1], f2[:2]
+        # 主通道恢复后清除 check_warning
+        U._git = lambda repo, *a, **kw: (0, "ok") if "fetch" in a else (0, "")
+        U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
+        assert U._fetch_remote(cfg_pool, force=True, budget=12.0) == ""
+        chv2, chw2 = U._channel_view()
+        assert chv2["primary_ok"] is True and chw2 == "", (chv2, chw2)
+        assert U.status().get("check_warning") == ""
+        # 全部通道失败时给出明确错误与告警文案
+        U._git = lambda repo, *a, **kw: (0, direct_url) if a[:2] == ("remote", "get-url") else (124, "timeout")
+        U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
+        err_all = U._fetch_remote(cfg_pool, force=True, budget=4.0)
+        assert err_all.startswith("拉取远端失败") and "主通道" in err_all and "备用线路" in err_all, err_all
+        chv3, chw3 = U._channel_view()
+        assert chv3["primary_ok"] is False and chv3["fallback_used"] is False and chv3["ok"] is False, chv3
+        assert "备用线路也未能拉取成功" in chw3, chw3
+    finally:
+        U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR = old_git, old_last, old_err
+    # 更新页必须展示主通道异常提示（两份 HTML 内容一致）
+    page_a = open(os.path.join(HERE, "_page_v5.html"), encoding="utf-8").read()
+    page_b = open(os.path.join(HERE, "panel_page.html"), encoding="utf-8").read()
+    assert "check_warning" in page_a and "拉取通道" in page_a and "updChannelWarn" in page_a
+    assert page_a.replace("\r\n", "\n") == page_b.replace("\r\n", "\n")
+    print("fetch v5.8 probe/config/channel warning ok")
 
     # 4) 验证真实面板用的 worker 拉起路径（本地测试显式 direct；线上走 systemd-run）
     shutil.copy(os.path.join(HERE, "panel_update.py"), os.path.join(TMP, "panel_update.py"))
