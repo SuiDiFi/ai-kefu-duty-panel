@@ -51,6 +51,15 @@ FETCH_ATTEMPT_TIMEOUT = 4.0
 FETCH_FALLBACK_IPS = ("140.82.116.3", "140.82.121.4", "140.82.113.4", "140.82.114.4",
                       "20.200.245.247", "4.237.22.38", "140.82.112.3", "140.82.114.3",
                       "20.247.166.64")
+# v5.8（2027-01-02）：不再依赖仓库里持久化的 http.curloptresolve 单 IP pin。
+#   * 回退候选池可由 state/system_update.json 的 fetch_fallback_ips 覆盖；
+#   * 主通道失败后按 TTL 运行时并发探测候选 IP（结果缓存 state/system_update_fetch_ips.json），
+#     每次回退仍用 `git -c http.curloptresolve=...` 显式携带当次 IP（命令级 -c 覆盖仓库旧 pin）；
+#   * 主通道失败/备用线路接管记录到 state/system_update_channel.json，status() 暴露
+#     fetch_channel 与 check_warning，更新页显示明确提示；主通道恢复后自动清除提示。
+FETCH_IPS_FILE = os.path.join(ST, "system_update_fetch_ips.json")
+FETCH_CHANNEL_FILE = os.path.join(ST, "system_update_channel.json")
+_IPV4_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
 _GITHUB_URL_RE = re.compile(r"https?://(?:www\.)?github\.com/[^\s]+", re.I)
 PHASES = ("idle", "precheck", "backup", "pull", "verify", "restart",
           "health", "success", "rollback", "rolled_back", "failed")
@@ -73,6 +82,11 @@ DEFAULT_CFG = {
     "allowed_users": [],          # 空 = 所有已登录管理员（面板只有一个管理员账号）
     "alert_webhook": "",          # 可选：失败/回滚失败时 POST JSON，不放任何密钥
     "health_wait_sec": 60,
+    # v5.8 远端拉取回退（全部可选，不填即用内置默认）：
+    "fetch_fallback_ips": [],     # GitHub 回退候选 IPv4 池（数组或逗号分隔字符串）；空=内置池
+    "fetch_probe_ttl_sec": 1800,  # 动态探测缓存有效期（秒）；<=0 表示每次回退都实时探测刷新
+    "fetch_probe_timeout_sec": 1.8,  # 单个候选 IP 的 ls-remote 探测超时（秒，0.5–4）
+    "fetch_probe_total_sec": 2.5,    # 整轮并发探测最长等待（秒，1–5）
 }
 DEFAULT_STATE = {
     "phase": "idle", "running": False, "pid": 0, "action": "",
@@ -342,6 +356,209 @@ def _direct_github_url(repo, remote):
     return ""
 
 
+def _valid_ipv4(ip):
+    m = _IPV4_RE.fullmatch(str(ip or "").strip())
+    if not m:
+        return False
+    try:
+        return all(0 <= int(x) <= 255 for x in m.groups())
+    except Exception:
+        return False
+
+
+def _fallback_ip_pool(cfg):
+    """回退候选 IP 池：state/system_update.json 的 fetch_fallback_ips 优先，否则内置池。
+
+    配置支持 IPv4 数组或逗号/空格分隔字符串；只接受合法 IPv4（防止任意字符串进入 git 参数），
+    没有合法项时回退内置 FETCH_FALLBACK_IPS。
+    """
+    raw = (cfg or {}).get("fetch_fallback_ips")
+    vals = []
+    if isinstance(raw, str):
+        vals = re.split(r"[\s,;]+", raw.strip())
+    elif isinstance(raw, (list, tuple)):
+        vals = list(raw)
+    out = []
+    for v in vals:
+        ip = str(v or "").strip()
+        if _valid_ipv4(ip) and ip not in out:
+            out.append(ip)
+    return out or list(FETCH_FALLBACK_IPS)
+
+
+def _probe_opts(cfg):
+    def _num(key, default, lo, hi):
+        try:
+            v = float((cfg or {}).get(key, default))
+        except Exception:
+            v = float(default)
+        return max(lo, min(hi, v))
+    return (_num("fetch_probe_ttl_sec", 1800, 0, 7 * 86400),
+            _num("fetch_probe_timeout_sec", 1.8, 0.5, 4.0),
+            _num("fetch_probe_total_sec", 2.5, 1.0, 5.0))
+
+
+def _cached_ips(direct, ttl, pool):
+    """返回 TTL 内且在候选池中的最近可用 IP 排序。
+
+    无缓存 / 已过期 / 仓库不匹配 / ttl<=0 返回 None（触发实时探测）；有效但空的结果返回 []。
+    """
+    if ttl <= 0:
+        return None
+    c = _read(FETCH_IPS_FILE, {})
+    if not isinstance(c, dict):
+        return None
+    try:
+        at = float(c.get("at") or 0)
+    except Exception:
+        at = 0
+    if not at or time.time() - at > ttl:
+        return None
+    if str(c.get("direct") or "") != str(direct or ""):
+        return None
+    ok = c.get("ok")
+    if not isinstance(ok, list):
+        return None
+    out = []
+    for x in ok:
+        ip = x.get("ip") if isinstance(x, dict) else str(x)
+        if ip in pool and ip not in out:
+            out.append(ip)
+    return out
+
+
+def _remember_working_ip(direct, ip, pool, ms=None):
+    """把本次真实回退成功的 IP 写进缓存最前（保留其余可用 IP），后续拉取优先使用。"""
+    prev = _read(FETCH_IPS_FILE, {})
+    rows = []
+    if (isinstance(prev, dict) and str(prev.get("direct") or "") == str(direct or "")
+            and isinstance(prev.get("ok"), list)):
+        for x in prev["ok"]:
+            pip = x.get("ip") if isinstance(x, dict) else str(x)
+            if pip in pool and pip != ip and pip not in [r["ip"] for r in rows]:
+                row = {"ip": pip}
+                if isinstance(x, dict) and x.get("ms") is not None:
+                    row["ms"] = x.get("ms")
+                rows.append(row)
+    row = {"ip": ip}
+    if ms is not None:
+        row["ms"] = int(ms)
+    _write(FETCH_IPS_FILE, {"at": time.time(), "direct": direct,
+                            "ok": [row] + rows[:max(0, len(pool) - 1)],
+                            "probed": list(pool)})
+
+
+def _probe_fallback_ips(repo, direct, branch, ips, timeout=1.8, total=2.5):
+    """运行时并发探测候选 IP（git ls-remote，按握手+引用列表耗时排序），总等待不超过 total 秒。
+
+    探测只用于排序候选，真正拉取仍逐个执行 git fetch；全部探测失败时按候选池原顺序继续尝试。
+    `-c http.curloptresolve=...` 只在单次命令生效，会覆盖仓库里持久化的旧 pin，不依赖它。
+    """
+    results = []
+    lock = threading.Lock()
+
+    def _one(ip):
+        t0 = time.time()
+        rc, out = _git(repo, "-c", "http.curloptresolve=github.com:443:" + ip,
+                       "ls-remote", direct, "refs/heads/" + branch, timeout=timeout)
+        if rc == 0 and (out or "").strip():
+            with lock:
+                results.append((round((time.time() - t0) * 1000.0, 1), ip))
+
+    threads = [threading.Thread(target=_one, args=(ip,), daemon=True) for ip in ips]
+    for t in threads:
+        t.start()
+    end = time.time() + max(0.3, float(total or 1.0))
+    for t in threads:
+        t.join(max(0.0, end - time.time()))
+    with lock:
+        snap = list(results)
+    snap.sort()
+    return [ip for _, ip in snap]
+
+
+def _record_channel(primary_ok, primary_err="", fallback_used=False, fallback_ip="", ok=False,
+                    budget=0.0, repeat_sec=1800):
+    """持久化最近一次拉取的通道健康状态；返回 (row, should_log, prev)。
+
+    主通道失败后即使备用线路成功也会记录 primary_ok=false，供 status() 和更新页给出
+    「主通道（代理/默认线路）异常，已切换备用线路」的明确提示；同状态 30 分钟内不重复刷日志。
+    """
+    prev = _read(FETCH_CHANNEL_FILE, {})
+    if not isinstance(prev, dict):
+        prev = {}
+    now_ts = time.time()
+    row = {
+        "at": _now(), "ts": int(now_ts),
+        "primary_ok": bool(primary_ok),
+        "primary_err": "" if primary_ok else (_clean(primary_err or "超时")[:160] or "超时"),
+        "fallback_used": bool(fallback_used and not primary_ok),
+        "fallback_ip": str(fallback_ip or "") if (fallback_used and not primary_ok) else "",
+        "ok": bool(ok),
+        "budget": round(float(budget or 0), 1),
+    }
+    try:
+        last_log = float(prev.get("logged_ts") or 0)
+    except Exception:
+        last_log = 0.0
+    changed = ((not prev) or bool(prev.get("primary_ok")) != row["primary_ok"]
+               or (prev.get("fallback_ip") or "") != row["fallback_ip"]
+               or bool(prev.get("ok")) != row["ok"])
+    should_log = changed or (now_ts - last_log >= repeat_sec)
+    if should_log:
+        row["logged_ts"] = int(now_ts)
+    elif prev.get("logged_ts"):
+        row["logged_ts"] = prev["logged_ts"]
+    _write(FETCH_CHANNEL_FILE, row)
+    return row, should_log, prev
+
+
+def _channel_view():
+    """给 status() 的通道视图与告警文案；主通道正常或尚无记录时无提示。"""
+    c = _read(FETCH_CHANNEL_FILE, {})
+    if not isinstance(c, dict) or not c.get("at"):
+        return None, ""
+    view = {"at": c.get("at") or "", "primary_ok": bool(c.get("primary_ok")),
+            "primary_err": c.get("primary_err") or "",
+            "fallback_used": bool(c.get("fallback_used")),
+            "fallback_ip": c.get("fallback_ip") or "", "ok": bool(c.get("ok"))}
+    warn = ""
+    if not view["primary_ok"]:
+        err = view["primary_err"] or "超时/不可达"
+        if view["fallback_used"] and view["ok"]:
+            via = (" " + view["fallback_ip"]) if view["fallback_ip"] else ""
+            warn = ("主通道拉取失败（%s），已自动切换备用线路%s 成功；请检查当前 origin 代理/默认通道是否失效。"
+                    % (err, via))
+        elif not view["ok"]:
+            warn = ("主通道拉取失败（%s），备用线路也未能拉取成功（%s）；请检查服务器到 GitHub/代理的网络后重试。"
+                    % (err, view["at"] or "—"))
+    return view, warn
+
+
+def _try_fallback_ips(repo, remote, direct, refspec, ips, attempted, deadline):
+    """在 deadline 内逐个尝试候选 IP；成功返回 (True, ip, ms, "")，全失败返回 (False, "", None, err)。"""
+    last_err = ""
+    for ip in ips:
+        if ip in attempted:
+            continue
+        left = deadline - time.time()
+        if left <= 0.4:
+            break
+        attempted.add(ip)
+        per = min(FETCH_ATTEMPT_TIMEOUT, left)
+        t0 = time.time()
+        if direct:
+            rc, out = _git(repo, "-c", "http.curloptresolve=github.com:443:" + ip,
+                           "fetch", direct, refspec, timeout=per)
+        else:
+            rc, out = _git(repo, "-c", "http.curloptresolve=github.com:443:" + ip,
+                           "fetch", remote, refspec, timeout=per)
+        if rc == 0:
+            return True, ip, round((time.time() - t0) * 1000.0, 1), ""
+        last_err = ((("direct ip %s: " % ip) if direct else ("ip %s: " % ip)) + _clean(out))[:120]
+    return False, "", None, last_err
+
+
 def _fetch_remote(cfg, force=False, budget=9.0):
     """按需 fetch 远端（带锁 + 节流 + 多线路短超时回退），返回错误文本或空串。
 
@@ -350,6 +567,9 @@ def _fetch_remote(cfg, force=False, budget=9.0):
     force=True 用于「点更新」：忽略 5 秒节流，但总耗时受 budget 限制（避免卡过前端超时）。
     v5.7：回退统一用显式 refspec 更新 refs/remotes/<remote>/<branch>（按 URL 拉取不会自动
     更新远端跟踪分支）；若 origin 是代理 URL，则直接从原 URL 提取 GitHub 直连地址再按 IP 试。
+    v5.8：主通道失败后不再盲目按固定顺序试：候选池可由配置覆盖，按 TTL 运行时探测刷新，
+    本次真实成功的 IP 写回缓存优先；主通道失败/恢复记录到通道状态，供页面明确提示。
+    主通道始终先用仓库当前 origin 配置；不读取也不依赖仓库里持久化的 http.curloptresolve pin。
     """
     global _LAST_FETCH_AT, _LAST_FETCH_ERR
     now = time.time()
@@ -364,34 +584,60 @@ def _fetch_remote(cfg, force=False, budget=9.0):
         remote = cfg.get("remote") or "origin"
         branch = cfg.get("branch") or "main"
         refspec = "+refs/heads/%s:refs/remotes/%s/%s" % (branch, remote, branch)
-        direct = None
-        deadline = time.time() + max(2.0, float(budget or 9.0))
-        candidates = [None] + list(FETCH_FALLBACK_IPS)
-        last_err = ""
-        ok = False
-        for ip in candidates:
-            left = deadline - time.time()
-            if left <= 0.4:
-                break
-            per = min(FETCH_ATTEMPT_TIMEOUT, left)
-            if ip:
-                if direct is None:
-                    direct = _direct_github_url(repo, remote)
-                if direct:
-                    rc, out = _git(repo, "-c", "http.curloptresolve=github.com:443:" + ip,
-                                   "fetch", direct, refspec, timeout=per)
-                else:
-                    rc, out = _git(repo, "-c", "http.curloptresolve=github.com:443:" + ip,
-                                   "fetch", remote, refspec, timeout=per)
+        budget = max(2.0, float(budget or 9.0))
+        deadline = time.time() + budget
+        # 1) 主通道：仓库当前 origin 配置（代理 URL 走代理；直连 URL 走 DNS），单次短超时
+        per = min(FETCH_ATTEMPT_TIMEOUT, max(0.5, deadline - time.time()))
+        rc, out = _git(repo, "fetch", remote, branch, timeout=per)
+        if rc == 0:
+            _LAST_FETCH_AT = time.time()
+            _LAST_FETCH_ERR = ""
+            _row, _log_it, _prev = _record_channel(primary_ok=True, ok=True, budget=budget)
+            if _log_it and isinstance(_prev, dict) and _prev and not _prev.get("primary_ok"):
+                _log("fetch", "主通道拉取已恢复正常")
+            return ""
+        primary_err = _clean(out) or "超时"
+        direct = _direct_github_url(repo, remote)
+        pool = _fallback_ip_pool(cfg)
+        ttl, per_to, total_to = _probe_opts(cfg)
+        ordered = list(pool)
+        probe_note = ""
+        if direct:
+            cached = _cached_ips(direct, ttl, pool)
+            if cached is not None:
+                ordered = cached + [x for x in pool if x not in cached]
+                probe_note = "缓存可用%d/%d" % (len(cached), len(pool))
             else:
-                rc, out = _git(repo, "fetch", remote, branch, timeout=per)
-            if rc == 0:
-                ok = True
-                break
-            last_err = ((("direct ip %s: " % ip) if (ip and direct) else
-                         ("ip %s: " % ip) if ip else "") + _clean(out))[:120]
+                p_left = deadline - time.time()
+                if p_left > 1.3:
+                    probed = _probe_fallback_ips(repo, direct, branch, pool, timeout=per_to,
+                                                 total=min(total_to, max(0.8, p_left - 0.7)))
+                    ordered = probed + [x for x in pool if x not in probed]
+                    probe_note = "实时探测可用%d/%d" % (len(probed), len(pool))
+                else:
+                    probe_note = "预算不足未探测"
+        attempted = set()
+        ok, used_ip, used_ms, last_err = _try_fallback_ips(
+            repo, remote, direct, refspec, ordered, attempted, deadline)
         _LAST_FETCH_AT = time.time()
-        _LAST_FETCH_ERR = "" if ok else ("拉取远端失败：" + (last_err or "超时"))
+        if ok:
+            _LAST_FETCH_ERR = ""
+            if direct and used_ip in pool:
+                _remember_working_ip(direct, used_ip, pool, used_ms)
+            _row, _log_it, _prev = _record_channel(
+                primary_ok=False, primary_err=primary_err, fallback_used=True,
+                fallback_ip=(used_ip if direct else ""), ok=True, budget=budget)
+            if _log_it:
+                _log("fetch", "主通道拉取失败（%s）；已自动切换备用线路%s 成功（%s，%.2fs）；请检查代理/默认通道" % (
+                    _clean(primary_err)[:100], (" " + used_ip) if (direct and used_ip) else "",
+                    probe_note or "候选池", (used_ms or 0.0) / 1000.0), "warn")
+            return ""
+        _LAST_FETCH_ERR = "拉取远端失败：主通道（%s）；备用线路（%s）" % (
+            _clean(primary_err)[:100], (last_err or probe_note or "无可用线路")[:120])
+        _row, _log_it, _prev = _record_channel(
+            primary_ok=False, primary_err=primary_err, fallback_used=False, ok=False, budget=budget)
+        if _log_it:
+            _log("fetch", _LAST_FETCH_ERR, "warn")
         return _LAST_FETCH_ERR
     finally:
         _FETCH_LOCK.release()
@@ -522,6 +768,7 @@ def status(user=None, admin_user="", fetch_remote=False):
     version_cmp = _cmp_version(latest_version, version) if (latest_version and version) else None
     rc, out = _git(repo, "status", "--porcelain", "--untracked-files=no", timeout=15)
     dirty = bool(out.strip()) if rc == 0 else True
+    ch_view, ch_warn = _channel_view()
     return {
         "visible": visible(user, admin_user),
         "enabled": bool(cfg.get("enabled")),
@@ -537,6 +784,7 @@ def status(user=None, admin_user="", fetch_remote=False):
         "has_update": has_update, "diverged": diverged,
         "version_cmp": version_cmp,
         "check_error": check_error, "checked_at": _now(),
+        "check_warning": ch_warn, "fetch_channel": ch_view,
         "phase": st.get("phase") or "idle",
         "running": bool(st.get("running")),
         "action": st.get("action") or "", "pr": st.get("pr") or "",
