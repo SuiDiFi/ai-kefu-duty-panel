@@ -527,7 +527,7 @@ def _channel_view():
         err = view["primary_err"] or "超时/不可达"
         if view["fallback_used"] and view["ok"]:
             via = (" " + view["fallback_ip"]) if view["fallback_ip"] else ""
-            warn = ("主通道拉取失败（%s），已自动切换备用线路%s成功；请检查当前 origin 代理/默认通道是否失效。"
+            warn = ("主通道拉取失败（%s），已自动切换备用线路%s 成功；请检查当前 origin 代理/默认通道是否失效。"
                     % (err, via))
         elif not view["ok"]:
             warn = ("主通道拉取失败（%s），备用线路也未能拉取成功（%s）；请检查服务器到 GitHub/代理的网络后重试。"
@@ -628,7 +628,7 @@ def _fetch_remote(cfg, force=False, budget=9.0):
                 primary_ok=False, primary_err=primary_err, fallback_used=True,
                 fallback_ip=(used_ip if direct else ""), ok=True, budget=budget)
             if _log_it:
-                _log("fetch", "主通道拉取失败（%s）；已自动切换备用线路%s成功（%s，%.2fs）；请检查代理/默认通道" % (
+                _log("fetch", "主通道拉取失败（%s）；已自动切换备用线路%s 成功（%s，%.2fs）；请检查代理/默认通道" % (
                     _clean(primary_err)[:100], (" " + used_ip) if (direct and used_ip) else "",
                     probe_note or "候选池", (used_ms or 0.0) / 1000.0), "warn")
             return ""
