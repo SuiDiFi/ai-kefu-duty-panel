@@ -45,3 +45,4 @@ jobs:
           python dev/_test_push_fmt.py
           python dev/_test_sla_engine.py
           python dev/_test_complaint_agent.py
+          python dev/_test_soothe.py
