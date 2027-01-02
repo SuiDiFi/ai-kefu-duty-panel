@@ -46,7 +46,12 @@ FETCH_MIN_INTERVAL = 5
 # 现在：主通道（仓库当前 git 配置/DNS）失败后，按候选 IP 用 `git -c http.curloptresolve=...`
 # 逐个短超时重试；总时长受 budget 限制，失败时调用方可用已缓存的远端引用继续或明确报错。
 FETCH_ATTEMPT_TIMEOUT = 4.0
-FETCH_FALLBACK_IPS = ("140.82.112.3", "140.82.114.3", "20.200.245.247", "20.247.166.64")
+# v5.7（2027-01-02）：GitHub 线路封锁会轮换，候选 IP 池扩为近期实测可用的一组
+# （140.82.116.3/121.4/113.4/114.4、20.200.245.247、4.237.22.38 等），可用者排前。
+FETCH_FALLBACK_IPS = ("140.82.116.3", "140.82.121.4", "140.82.113.4", "140.82.114.4",
+                      "20.200.245.247", "4.237.22.38", "140.82.112.3", "140.82.114.3",
+                      "20.247.166.64")
+_GITHUB_URL_RE = re.compile(r"https?://(?:www\.)?github\.com/[^\s]+", re.I)
 PHASES = ("idle", "precheck", "backup", "pull", "verify", "restart",
           "health", "success", "rollback", "rolled_back", "failed")
 
@@ -317,12 +322,34 @@ def _fmt_git_time(s):
     return parts[0] if parts else ""
 
 
+def _direct_github_url(repo, remote):
+    """把 origin 的 URL 解析成直连 GitHub 地址（用于按 IP 回退拉取）。
+
+    线上 origin 可能是 ghproxy 等代理（如 https://ghproxy.net/https://github.com/OWNER/REPO.git），
+    此时 `-c http.curloptresolve=github.com:443:<ip>` 对代理主机不生效，回退会全部失败；
+    这里从 URL 中提取 https://github.com/OWNER/REPO(.git) 作为回退直连目标。
+    非 GitHub 仓库返回空串，调用方继续用 remote 名回退（保持兼容）。
+    """
+    rc, out = _git(repo, "remote", "get-url", remote, timeout=10)
+    url = (out or "").strip()
+    if rc != 0 or not url:
+        return ""
+    m = _GITHUB_URL_RE.search(url)
+    if m:
+        return m.group(0)
+    if url.startswith("git@github.com:"):
+        return "https://github.com/" + url.split(":", 1)[1]
+    return ""
+
+
 def _fetch_remote(cfg, force=False, budget=9.0):
     """按需 fetch 远端（带锁 + 节流 + 多线路短超时回退），返回错误文本或空串。
 
     并发请求不静默跳过：等锁最多 3 秒，拿到锁后若已过窗口直接返回上次结果，
     保证同一时刻多个检查不会一个看到新版本、另一个看到旧缓存。
     force=True 用于「点更新」：忽略 5 秒节流，但总耗时受 budget 限制（避免卡过前端超时）。
+    v5.7：回退统一用显式 refspec 更新 refs/remotes/<remote>/<branch>（按 URL 拉取不会自动
+    更新远端跟踪分支）；若 origin 是代理 URL，则直接从原 URL 提取 GitHub 直连地址再按 IP 试。
     """
     global _LAST_FETCH_AT, _LAST_FETCH_ERR
     now = time.time()
@@ -336,6 +363,8 @@ def _fetch_remote(cfg, force=False, budget=9.0):
         repo = cfg.get("repo_dir") or BASE
         remote = cfg.get("remote") or "origin"
         branch = cfg.get("branch") or "main"
+        refspec = "+refs/heads/%s:refs/remotes/%s/%s" % (branch, remote, branch)
+        direct = None
         deadline = time.time() + max(2.0, float(budget or 9.0))
         candidates = [None] + list(FETCH_FALLBACK_IPS)
         last_err = ""
@@ -346,14 +375,21 @@ def _fetch_remote(cfg, force=False, budget=9.0):
                 break
             per = min(FETCH_ATTEMPT_TIMEOUT, left)
             if ip:
-                rc, out = _git(repo, "-c", "http.curloptresolve=github.com:443:" + ip,
-                               "fetch", remote, branch, timeout=per)
+                if direct is None:
+                    direct = _direct_github_url(repo, remote)
+                if direct:
+                    rc, out = _git(repo, "-c", "http.curloptresolve=github.com:443:" + ip,
+                                   "fetch", direct, refspec, timeout=per)
+                else:
+                    rc, out = _git(repo, "-c", "http.curloptresolve=github.com:443:" + ip,
+                                   "fetch", remote, refspec, timeout=per)
             else:
                 rc, out = _git(repo, "fetch", remote, branch, timeout=per)
             if rc == 0:
                 ok = True
                 break
-            last_err = ((("ip %s: " % ip) if ip else "") + _clean(out))[:120]
+            last_err = ((("direct ip %s: " % ip) if (ip and direct) else
+                         ("ip %s: " % ip) if ip else "") + _clean(out))[:120]
         _LAST_FETCH_AT = time.time()
         _LAST_FETCH_ERR = "" if ok else ("拉取远端失败：" + (last_err or "超时"))
         return _LAST_FETCH_ERR
