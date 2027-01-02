@@ -41,6 +41,12 @@ _FETCH_LOCK = threading.Lock()
 _LAST_FETCH_AT = 0.0
 _LAST_FETCH_ERR = ""
 FETCH_MIN_INTERVAL = 5
+# 远端拉取容错（2027-01-02 v5.6）：GitHub 直连 DNS 或旧固定 IP 可能在部分线路失效，
+# 旧实现一次 git fetch 超时 120s 会把「点更新」请求卡过浏览器 20s 超时（nginx 499），任务根本没创建。
+# 现在：主通道（仓库当前 git 配置/DNS）失败后，按候选 IP 用 `git -c http.curloptresolve=...`
+# 逐个短超时重试；总时长受 budget 限制，失败时调用方可用已缓存的远端引用继续或明确报错。
+FETCH_ATTEMPT_TIMEOUT = 4.0
+FETCH_FALLBACK_IPS = ("140.82.112.3", "140.82.114.3", "20.200.245.247", "20.247.166.64")
 PHASES = ("idle", "precheck", "backup", "pull", "verify", "restart",
           "health", "success", "rollback", "rolled_back", "failed")
 
@@ -311,26 +317,45 @@ def _fmt_git_time(s):
     return parts[0] if parts else ""
 
 
-def _fetch_remote(cfg):
-    """按需 fetch 远端（带锁 + 节流），返回错误文本或空串。
+def _fetch_remote(cfg, force=False, budget=9.0):
+    """按需 fetch 远端（带锁 + 节流 + 多线路短超时回退），返回错误文本或空串。
 
     并发请求不静默跳过：等锁最多 3 秒，拿到锁后若已过窗口直接返回上次结果，
     保证同一时刻多个检查不会一个看到新版本、另一个看到旧缓存。
+    force=True 用于「点更新」：忽略 5 秒节流，但总耗时受 budget 限制（避免卡过前端超时）。
     """
     global _LAST_FETCH_AT, _LAST_FETCH_ERR
     now = time.time()
-    if now - _LAST_FETCH_AT < FETCH_MIN_INTERVAL:
+    if not force and now - _LAST_FETCH_AT < FETCH_MIN_INTERVAL:
         return _LAST_FETCH_ERR
     if not _FETCH_LOCK.acquire(timeout=3):
         return _LAST_FETCH_ERR
     try:
-        if time.time() - _LAST_FETCH_AT < FETCH_MIN_INTERVAL:
+        if not force and time.time() - _LAST_FETCH_AT < FETCH_MIN_INTERVAL:
             return _LAST_FETCH_ERR
         repo = cfg.get("repo_dir") or BASE
-        rc, out = _git(repo, "fetch", cfg.get("remote") or "origin",
-                       cfg.get("branch") or "main", timeout=10)
+        remote = cfg.get("remote") or "origin"
+        branch = cfg.get("branch") or "main"
+        deadline = time.time() + max(2.0, float(budget or 9.0))
+        candidates = [None] + list(FETCH_FALLBACK_IPS)
+        last_err = ""
+        ok = False
+        for ip in candidates:
+            left = deadline - time.time()
+            if left <= 0.4:
+                break
+            per = min(FETCH_ATTEMPT_TIMEOUT, left)
+            if ip:
+                rc, out = _git(repo, "-c", "http.curloptresolve=github.com:443:" + ip,
+                               "fetch", remote, branch, timeout=per)
+            else:
+                rc, out = _git(repo, "fetch", remote, branch, timeout=per)
+            if rc == 0:
+                ok = True
+                break
+            last_err = ((("ip %s: " % ip) if ip else "") + _clean(out))[:120]
         _LAST_FETCH_AT = time.time()
-        _LAST_FETCH_ERR = ("拉取远端失败：" + _clean(out)[:200]) if rc != 0 else ""
+        _LAST_FETCH_ERR = "" if ok else ("拉取远端失败：" + (last_err or "超时"))
         return _LAST_FETCH_ERR
     finally:
         _FETCH_LOCK.release()
@@ -560,31 +585,51 @@ def start(pr, operator, confirm, admin_user=""):
     rc, out = _git(repo, "status", "--porcelain", "--untracked-files=no", timeout=15)
     if rc != 0 or (out or "").strip():
         return False, "服务器代码目录有未提交改动，拒绝更新（请先处理或 stash）"
-    # 先 fetch 再校验 PR，避免「刚合并完就点按钮」被过期的 origin/master 误判
-    rc, out = _git(repo, "fetch", cfg.get("remote") or "origin",
-                   cfg.get("branch") or "master", timeout=120)
-    if rc != 0:
-        return False, "拉取远端失败：" + out
+    # 先 fetch 再校验 PR（带锁/节流/多线路回退，总时长受限）；拉取失败时若本地已有
+    # 缓存的远端引用则继续用它，并在日志/回执里明确说明，避免请求线程被网络卡死。
+    remote = cfg.get("remote") or "origin"
+    branch = cfg.get("branch") or "main"
+    remote_ref = remote + "/" + branch
+    fetch_err = _fetch_remote(cfg, force=True, budget=12.0)
+    rc_ref, ref_out = _git(repo, "rev-parse", "--verify", remote_ref + "^{commit}", timeout=10)
+    if rc_ref != 0 or not (ref_out or "").strip():
+        msg = "读取远端最新版本失败：" + (fetch_err or _clean(ref_out) or remote_ref + " 不存在")
+        _log("precheck", "一键更新失败：" + msg, "err")
+        return False, msg
     # 不填 PR 号 = 更新到远端 main 最新合并提交（一键更新）
     if not str(pr or "").strip():
-        rc, out = _git(repo, "rev-parse", "--short",
-                       (cfg.get("remote") or "origin") + "/" + (cfg.get("branch") or "main"),
-                       timeout=15)
+        rc, out = _git(repo, "rev-parse", "--short", remote_ref, timeout=15)
         if rc != 0:
-            return False, "读取远端最新版本失败：" + out
+            msg = "读取远端最新版本失败：" + _clean(out)
+            _log("precheck", "一键更新失败：" + msg, "err")
+            return False, msg
         pr = out.strip().splitlines()[-1]
-        _log("precheck", "一键更新：目标为远端最新 " + pr)
-    ok, msg, sha = _resolve_pr(repo, pr, cfg.get("remote") or "origin",
-                               cfg.get("branch") or "main")
+        _log("precheck", "一键更新：目标为远端最新 " + pr +
+             ("（远端拉取失败，使用上次缓存的远端提交）" if fetch_err else ""),
+             "warn" if fetch_err else "info")
+    elif fetch_err:
+        _log("precheck", "拉取远端失败，使用本地缓存的远端引用校验：" + fetch_err, "warn")
+    ok, msg, sha = _resolve_pr(repo, pr, remote, branch)
     if not ok:
+        _log("precheck", "一键更新被拒绝：" + msg, "err")
         return False, msg
     rc, cur = _git(repo, "rev-parse", "HEAD", timeout=15)
     if rc != 0:
         return False, "读取当前版本失败：" + _clean(cur)
+    cur_full = (cur or "").strip()
+    if cur_full and sha == cur_full[:12]:
+        if fetch_err:
+            # 拉取失败且缓存远端与本地一致：无法确认远端是否更新，明确提示稍后重试，不假装已是最新
+            msg = fetch_err + "；当前缓存的远端版本已是 " + cur_full[:12] + "，请稍后重试"
+            _log("precheck", "一键更新未执行：" + msg, "warn")
+            return False, msg
+        _log("verify", "已是目标版本，跳过更新（" + cur_full[:12] + "）")
+        return True, "当前已是最新版本（%s），无需更新" % cur_full[:12]
     job = {"action": "update", "pr": str(pr).strip(), "sha": sha,
-           "operator": operator or "", "from_sha": (cur or "").strip()[:12]}
+           "operator": operator or "", "from_sha": cur_full[:12]}
     ok, detail = _spawn(job)
     if not ok:
+        _log("error", "启动更新进程失败：" + detail, "err")
         return False, "启动更新进程失败：" + detail
     _log("start", "已提交更新任务 PR=%s 操作人=%s" % (job["pr"], job["operator"]))
     return True, "已开始更新，下方日志会实时刷新"
@@ -727,12 +772,17 @@ def _worker(jid):
         rc, out = _git(repo, "status", "--porcelain", "--untracked-files=no", timeout=15)
         if rc != 0 or (out or "").strip():
             raise RuntimeError("工作区不干净：" + out)
-        rc, out = _git(repo, "fetch", cfg.get("remote") or "origin",
-                       cfg.get("branch") or "master", timeout=120)
-        if rc != 0:
-            raise RuntimeError("拉取远端失败：" + out)
-        ok2, msg, sha = _resolve_pr(repo, job.get("pr"), cfg.get("remote") or "origin",
-                                    cfg.get("branch") or "master")
+        remote = cfg.get("remote") or "origin"
+        branch = cfg.get("branch") or "main"
+        fetch_err = _fetch_remote(cfg, force=True, budget=20.0)
+        if fetch_err:
+            # 拉取失败：若本地有缓存的远端引用（如刚由面板拉过）则继续，否则报错回滚
+            rc_ref, ref_out = _git(repo, "rev-parse", "--verify",
+                                   remote + "/" + branch + "^{commit}", timeout=10)
+            if rc_ref != 0 or not (ref_out or "").strip():
+                raise RuntimeError(fetch_err)
+            _log("precheck", "拉取远端失败，使用本地缓存的远端引用继续：" + fetch_err, "warn")
+        ok2, msg, sha = _resolve_pr(repo, job.get("pr"), remote, branch)
         if not ok2:
             raise RuntimeError(msg)
         rc, cur = _git(repo, "rev-parse", "HEAD", timeout=15)
