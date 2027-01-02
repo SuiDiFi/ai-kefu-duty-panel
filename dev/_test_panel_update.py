@@ -309,13 +309,14 @@ try:
     finally:
         U._alive = old_alive
 
-    # 3.8) v5.6：远端拉取多线路短超时回退（旧固定 IP/DNS 失效时仍能在预算内成功）
+    # 3.8) v5.6/v5.7：远端拉取多线路短超时回退（旧固定 IP/DNS 失效时仍能在预算内成功）
     old_git, old_last, old_err = U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR
     calls = []
+    first_ip = U.FETCH_FALLBACK_IPS[0]
 
     def _fake_fetch_git(repo, *a, **kw):
         calls.append(a)
-        if "http.curloptresolve=github.com:443:140.82.112.3" in a:
+        if "http.curloptresolve=github.com:443:" + first_ip in a:
             return 0, "ok"
         return 125, "timeout"
 
@@ -326,14 +327,16 @@ try:
         err_f = U._fetch_remote(cfg_t, force=True, budget=12.0)
         assert err_f == "", err_f
         assert calls[0][:3] == ("fetch", "origin", "master"), calls[0]
-        assert len(calls) >= 2 and any("http.curloptresolve=github.com:443:140.82.112.3" in x for x in calls[1]), calls[:3]
+        assert calls[1][:3] == ("remote", "get-url", "origin"), calls[1]
+        assert len(calls) >= 3 and any("http.curloptresolve=github.com:443:" + first_ip in x for x in calls[2]), calls[:4]
+        assert any("+refs/heads/master:refs/remotes/origin/master" in x for x in calls[2]), calls[2]
         # 全部失败时返回明确错误，且尝试次数受候选列表限制（不无限重试）
         calls[:] = []
         U._LAST_FETCH_AT = 0.0
         U._git = lambda repo, *a, **kw: (calls.append(a), (125, "timeout"))[1]
         err_f2 = U._fetch_remote(cfg_t, force=True, budget=12.0)
         assert err_f2.startswith("拉取远端失败"), err_f2
-        assert 2 <= len(calls) <= 1 + len(U.FETCH_FALLBACK_IPS) + 1, len(calls)
+        assert 3 <= len(calls) <= 3 + len(U.FETCH_FALLBACK_IPS), len(calls)
         # force=True 可绕过 5 秒节流；普通调用仍节流
         calls[:] = []
         U._LAST_FETCH_AT, U._LAST_FETCH_ERR = time.time(), "cached_err"
@@ -343,6 +346,38 @@ try:
     finally:
         U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR = old_git, old_last, old_err
     print("fetch fallback ok")
+
+    # 3.9) v5.7：origin 是 ghproxy 代理时，回退自动提取直连 GitHub 地址并按 IP 拉取，
+    #      且用显式 refspec 更新 origin/<branch>（按 URL fetch 不会自动更新远端跟踪分支）
+    calls[:] = []
+
+    def _proxy_git(repo, *a, **kw):
+        calls.append(a)
+        if a[:3] == ("remote", "get-url", "origin"):
+            return 0, "https://ghproxy.net/https://github.com/SuiDiFi/ai-kefu-duty-panel.git"
+        if "fetch" in a and "http.curloptresolve=github.com:443:" + first_ip in a:
+            return 0, "ok"
+        return 125, "timeout"
+
+    try:
+        U._git = _proxy_git
+        U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
+        err_p = U._fetch_remote(cfg_t, force=True, budget=12.0)
+        assert err_p == "", err_p
+        fb = [c for c in calls if "http.curloptresolve=github.com:443:" + first_ip in c]
+        assert fb, calls
+        c0 = fb[0]
+        assert "fetch" in c0 and "https://github.com/SuiDiFi/ai-kefu-duty-panel.git" in c0, c0
+        assert "+refs/heads/master:refs/remotes/origin/master" in c0, c0
+        assert not any("ghproxy.net" in str(x) for x in c0), c0
+        # 非 GitHub 的自建 remote 不强行改直连，退回 remote 名回退
+        U._git = lambda repo, *a, **kw: (0, "https://git.example.com/team/repo.git") if a[:2] == ("remote", "get-url") else (125, "timeout")
+        assert U._direct_github_url(REPO, "origin") == ""
+        U._git = lambda repo, *a, **kw: (0, "git@github.com:Foo/Bar.git")
+        assert U._direct_github_url(REPO, "origin") == "https://github.com/Foo/Bar.git"
+    finally:
+        U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR = old_git, old_last, old_err
+    print("fetch proxy fallback ok")
 
     # 4) 验证真实面板用的 worker 拉起路径（本地测试显式 direct；线上走 systemd-run）
     shutil.copy(os.path.join(HERE, "panel_update.py"), os.path.join(TMP, "panel_update.py"))
