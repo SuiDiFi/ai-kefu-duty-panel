@@ -7873,9 +7873,10 @@ function updPaint(){
   else if(st.latest_sha&&st.head&&st.latest_sha===st.head)res=pill('已是最新','ok');
   else res=pill('状态未知','');
   var verNote='';
-  if(st.latest_version&&st.version&&st.latest_version===st.version&&st.has_update)verNote=' '+pill('同版本号，有新提交','wn');
+  if((st.version_cmp===0||(st.latest_version&&st.version&&st.latest_version===st.version))&&st.has_update)verNote=' '+pill('同版本号有新提交（版本号未递增）','wn');
   tgt.innerHTML=
    '<div class="svc"><span>当前版本</span><span class="upd-mono">'+S(st.version||'未标注版本')+'</span></div>'+
+   '<div class="svc wrap"><span>当前提交</span><span><span class="upd-mono">'+S(st.head||'—')+'</span>'+(st.head_msg?' · '+S(st.head_msg):'')+'</span></div>'+
    '<div class="svc"><span>目标版本</span><span><span class="upd-mono">'+S(st.latest_version||'未标注版本')+'</span>'+verNote+'</span></div>'+
    '<div class="svc wrap"><span>最新提交</span><span><span class="upd-mono">'+S(st.latest_sha||'—')+'</span>'+(st.latest_msg?' · '+S(st.latest_msg):'')+'</span></div>'+
    '<div class="svc"><span>提交时间</span><span class="upd-mono">'+S(st.latest_at||'—')+'</span></div>'+
@@ -7935,7 +7936,9 @@ async function updStart(){
  if(st.running){toast('已有更新任务正在执行，请等它结束','wn');return;}
  if(!st.has_update&&!st.check_error&&!st.diverged&&st.latest_sha){toast('当前已是最新版本','ok');return;}
  var op=await opGate('系统更新');if(!op)return;
- var r=await api('/api/update/start',{pr:'',confirm:'更新',ops_pass:op},20000);
+ var r;
+ try{r=await api('/api/update/start',{pr:'',confirm:'更新',ops_pass:op},30000);}
+ catch(e){toast('提交更新请求失败：'+((e&&e.message)||'请求超时')+'，请查看日志后重试','err');loadUpdate(true);return;}
  toast((r&&r.detail)||'',(r&&r.ok)?'ok':'err');
  loadUpdate(true);}
 async function updRollback(){

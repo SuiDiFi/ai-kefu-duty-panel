@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: 设置 Python
         uses: actions/setup-python@v5
@@ -33,10 +35,15 @@ jobs:
       - name: 前端 JS / CSS 语法检查
         run: python dev/_check_syntax.py _page_v5.html
 
+      - name: 发布版本号递增检查（每个 PR 必查）
+        if: github.event_name == 'pull_request'
+        run: python dev/_check_version_bump.py --base origin/${{ github.base_ref }}
+
       - name: 系统更新引擎自测
         run: |
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
+          python dev/_test_version_bump.py
           python dev/_test_panel_update.py
           python dev/_test_complain_queue.py
           python dev/_test_panel_hq.py

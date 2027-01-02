@@ -309,6 +309,41 @@ try:
     finally:
         U._alive = old_alive
 
+    # 3.8) v5.6：远端拉取多线路短超时回退（旧固定 IP/DNS 失效时仍能在预算内成功）
+    old_git, old_last, old_err = U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR
+    calls = []
+
+    def _fake_fetch_git(repo, *a, **kw):
+        calls.append(a)
+        if "http.curloptresolve=github.com:443:140.82.112.3" in a:
+            return 0, "ok"
+        return 125, "timeout"
+
+    try:
+        U._git = _fake_fetch_git
+        U._LAST_FETCH_AT, U._LAST_FETCH_ERR = 0.0, ""
+        cfg_t = {"repo_dir": REPO, "remote": "origin", "branch": "master"}
+        err_f = U._fetch_remote(cfg_t, force=True, budget=12.0)
+        assert err_f == "", err_f
+        assert calls[0][:3] == ("fetch", "origin", "master"), calls[0]
+        assert len(calls) >= 2 and any("http.curloptresolve=github.com:443:140.82.112.3" in x for x in calls[1]), calls[:3]
+        # 全部失败时返回明确错误，且尝试次数受候选列表限制（不无限重试）
+        calls[:] = []
+        U._LAST_FETCH_AT = 0.0
+        U._git = lambda repo, *a, **kw: (calls.append(a), (125, "timeout"))[1]
+        err_f2 = U._fetch_remote(cfg_t, force=True, budget=12.0)
+        assert err_f2.startswith("拉取远端失败"), err_f2
+        assert 2 <= len(calls) <= 1 + len(U.FETCH_FALLBACK_IPS) + 1, len(calls)
+        # force=True 可绕过 5 秒节流；普通调用仍节流
+        calls[:] = []
+        U._LAST_FETCH_AT, U._LAST_FETCH_ERR = time.time(), "cached_err"
+        assert U._fetch_remote(cfg_t) == "cached_err" and not calls
+        assert U._fetch_remote(cfg_t, force=True, budget=12.0).startswith("拉取远端失败")
+        assert calls, "force=True 应真正尝试fetch"
+    finally:
+        U._git, U._LAST_FETCH_AT, U._LAST_FETCH_ERR = old_git, old_last, old_err
+    print("fetch fallback ok")
+
     # 4) 验证真实面板用的 worker 拉起路径（本地测试显式 direct；线上走 systemd-run）
     shutil.copy(os.path.join(HERE, "panel_update.py"), os.path.join(TMP, "panel_update.py"))
     before = set(os.listdir(U.ST))
