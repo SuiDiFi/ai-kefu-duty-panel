@@ -36,6 +36,10 @@ try:
     import sla_engine  # noqa: E402  PR-B: 统一升级引擎与微信推送（唯一推送写入者）
 except Exception:
     sla_engine = None
+try:
+    import soothe  # noqa: E402  PR-D: 人工待办让位期自动安抚（固定模板，店主已批准开启）
+except Exception:
+    soothe = None
 
 BASE = kw.BASE
 ST = kw.ST_DIR
@@ -264,6 +268,11 @@ def main():
         return
 
     kefu_ids = kw.load_kefu_ids()
+    try:
+        _load_cfg = getattr(kw, "load_cfg", None)
+        _duty_cfg = (_load_cfg() if callable(_load_cfg) else {}) or {}
+    except Exception:
+        _duty_cfg = {}
     # 持久化队列是权威（保留 status/assignee/risk/SLA 字段）；审计流水只补队列里没有的旧 uid
     trs = collect_queue()
     for uid, e in collect_transfers().items():
@@ -328,6 +337,30 @@ def main():
                 queue_changed = True
             qitem = qnew
             stage = int(qnew.get("escalate_level") or stage)
+
+            # PR-D：AI 让位期自动安抚（固定模板；仅对仍在人工队列的待办，超首响 due 且无客服侧出站才发）
+            if soothe is not None:
+                try:
+                    if args.dry_run:
+                        _sres = soothe.soothe_if_due(_duty_cfg, uid, qitem, now=now,
+                                                     kefu_ids=kefu_ids, dry_run=True)
+                        if _sres.get("status") == "dry_run":
+                            log("[dry-run] would soothe uid=%s risk=%s msg_id=%s"
+                                % (uid, _sres.get("risk") or "-", _sres.get("msg_id") or 0))
+                    else:
+                        _sres = soothe.soothe_if_due(_duty_cfg, uid, qitem, now=now, kefu_ids=kefu_ids)
+                        if _sres.get("ok"):
+                            raw_queue[uid] = qitem
+                            queue_changed = True
+                            log("soothe sent uid=%s log_id=%s count=%s risk=%s recorded=%s"
+                                % (uid, _sres.get("log_id"), _sres.get("count"),
+                                   _sres.get("risk") or "-", _sres.get("recorded")))
+                        elif _sres.get("status") == "failed":
+                            log("soothe FAILED uid=%s err=%s" % (uid, _sres.get("error") or "-"))
+                        elif _sres.get("status") == "error":
+                            log("soothe error uid=%s: %s" % (uid, _sres.get("error") or "-"))
+                except Exception as e:
+                    log("soothe error uid=%s: %r" % (uid, e))
 
         meta = qitem or t
         todo.append({
