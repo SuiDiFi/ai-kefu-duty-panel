@@ -81,6 +81,10 @@ try:
     import push_fmt                            # noqa: F401  微信推送免密直链的短链跳转
 except Exception:
     push_fmt = None
+try:
+    import panel_upstream                      # noqa: F401  v5.9 上游售后清单（只读核对 + 草稿/复制 + 22:00 短提醒）
+except Exception:
+    panel_upstream = None
 from panel_mall import (  # noqa: F401
     _esc_sql, db_write, sync_speech, speech_list,
     speech_edit, speech_del, _sess_of, customer_info,
@@ -596,7 +600,7 @@ class H(BaseHTTPRequestHandler):
         q = parse_qs(urlparse(self.path).query or "")
         if p.startswith("/static/"):
             return self._static(p)
-        if p in ("/", "/index.html"):
+        if p in ("/", "/index.html", "/upstream-list"):
             return self._send(200, page_html(), "text/html; charset=utf-8")
         if p == "/api/overview":
             return self._send(200, overview())
@@ -755,6 +759,18 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, sync_get())
         if p == "/api/sync_view":
             return self._send(200, sync_view())
+        if p == "/api/upstream/view":
+            # 上游售后清单：只读视图（登录会话校验由 _guard 负责）。
+            # 店主 2027-01-02 10:55 口径：软件类激活码明文显示（不再脱敏）；
+            # 服务端按 order_id 现取明文，响应 no-store，不落盘/不进日志/URL。
+            if panel_upstream is None:
+                return self._send(200, {"ok": False, "detail": "上游清单模块未加载"})
+            try:
+                day = (q.get("day") or [""])[0]
+                who = sess_user(self._cookie("kf_sid")) or "panel"
+                return self._send(200, panel_upstream.batch_view(day, with_plain=True, by=who))
+            except Exception:
+                return self._send(200, {"ok": False, "detail": "读取上游清单失败"})
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -1276,6 +1292,49 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/pause":
             ok, detail = set_pause(bool(b.get("on")))
             return self._send(200, {"ok": ok, "detail": str(detail)})
+        if p == "/api/upstream/check":
+            # 只读核对：仅调商城 GET order/info；不写商城、不改单、不退款
+            if panel_upstream is None:
+                return self._send(200, {"ok": False, "detail": "上游清单模块未加载"})
+            try:
+                day = str(b.get("day") or "").strip()
+                return self._send(200, panel_upstream.check_batch(
+                    day or None, force=bool(b.get("force")), by="panel"))
+            except Exception:
+                return self._send(200, {"ok": False, "detail": "核对失败，请稍后重试"})
+        if p.startswith("/api/upstream/"):
+            # 敏感动作统一闸门：值守台登录会话 + 操作口令（服务端 ops_gate 校验，不信前端自称）
+            if panel_upstream is None:
+                return self._send(200, {"ok": False, "detail": "上游清单模块未加载"})
+            _ok, _msg = ops_gate(b)
+            if not _ok:
+                return self._send(200, {"ok": False, "detail": _msg, "ops_denied": True})
+            who = sess_user(self._cookie("kf_sid")) or "panel"
+            day = str(b.get("day") or "").strip()
+            try:
+                if p == "/api/upstream/import":
+                    return self._send(200, panel_upstream.import_draft(
+                        b.get("text"), day or None, by=who))
+                if p == "/api/upstream/generate":
+                    return self._send(200, panel_upstream.generate_draft(day or None, by=who))
+                if p == "/api/upstream/confirm":
+                    return self._send(200, panel_upstream.confirm_batch(day, by=who))
+                if p == "/api/upstream/mark":
+                    return self._send(200, panel_upstream.mark_item(
+                        day, b.get("id"), upstream_status=b.get("upstream_status"),
+                        note=b.get("note"), aftersale_type=b.get("aftersale_type"), by=who))
+                if p == "/api/upstream/exclude":
+                    return self._send(200, panel_upstream.exclude_item(
+                        day, b.get("id"), b.get("reason") or "", by=who))
+                if p == "/api/upstream/reveal":
+                    return self._send(200, panel_upstream.reveal_item(day, b.get("id"), by=who))
+                if p == "/api/upstream/copy":
+                    return self._send(200, panel_upstream.build_copy_text(
+                        day, str(b.get("supplier") or ""), by=who))
+                return self._send(404, {"error": "not found"})
+            except Exception:
+                # 异常信息一律不回显，避免把卡密/草稿带进响应或错误日志
+                return self._send(200, {"ok": False, "detail": "操作失败，请稍后重试"})
         if p == "/api/mode":
             ok, detail = set_mode(str(b.get("mode") or ""))
             return self._send(200, {"ok": ok, "detail": str(detail)})

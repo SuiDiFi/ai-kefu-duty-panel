@@ -1820,6 +1820,7 @@ body.bigscreen .content{overflow:hidden!important}
         <div class="dpages">
           <div class="sgrp">待我处理</div>
           <button class="nav on" data-t="work" onclick="go('work')"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h5l1.5 2.5h5L16 9h5"/><path d="M9 4v5"/></svg><span class="n">处理台</span></button>
+          <button class="nav" data-t="upstream" onclick="go('upstream')"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><path d="M17 15l3 3-3 3"/></svg><span class="n">上游售后清单</span></button>
           <!-- AI 指挥台（2026-10-20）：用一句话查商城（客户/商品/订单）。只读。 -->
           <button class="nav nfold" data-t="ai" onclick="go('ai')"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z"/><path d="M18 15l.9 2.3L21 18l-2.1.7L18 21l-.9-2.3L15 18l2.1-.7z"/></svg><span class="n">AI 指挥台</span></button>
           <!-- 待办 / 工单：2026-10-26 老板要求不再放导航（他习惯在会话里直接处理）。
@@ -1898,6 +1899,7 @@ body.bigscreen .content{overflow:hidden!important}
       <!-- 各页首屏骨架统一由 JS 生成（SKL_SHAPE + initSkel），见脚本里的「L3 组件层」段，
            好处是骨架形状与真实布局共用同一套列宽/卡片样式，不会两处维护跑偏。 -->
       <section id="t-work" class="hidden"></section>
+      <section id="t-upstream" class="hidden"></section>
       <section id="t-needs" class="hidden"></section>
       <section id="t-hist" class="hidden"></section>
       <section id="t-sess" class="hidden"></section>
@@ -1936,6 +1938,7 @@ body.bigscreen .content{overflow:hidden!important}
 <div class="sheet" id="sheet">
   <div class="sgrp">工作台</div>
   <button onclick="go('work');sheet()">处理台</button>
+  <button onclick="go('upstream');sheet()">上游售后清单</button>
   <button onclick="go('sess');sheet()">会话</button>
   <button onclick="go('demand');sheet()">客户需求</button>
   <!-- 悬空款：2026-10-26 已停用（页面仍可 go('hanging') 打开） -->
@@ -2033,6 +2036,7 @@ var __d={}, __stream=[], __tab='needs', __sessQ='', __timer=null, __err=0, __lab
    已释放的会话照常进 wbInbox，想看点筛选。所以处理台不再需要 __wbShowRel。
    跟进会话页（只读历史视图）恒传 0，永远隐藏已释放的会话（2026-10-19 老板决定：眼不见为净）。 */
 var TITLES={work:['处理台','一屏完成待办处理：队列 · 对话 · 档案'],
+ upstream:['上游售后清单','按日期回看 · 按上游分组 · 脱敏显示 · 只读核对 · 一键复制'],
  needs:['待办','需要你亲自处理的会话'],hist:['历史待办','已销账的待办留档，不再占用待办页'],
  sess:['会话','今日所有客户对话'],
  demand:['客户需求','AI 在对话里挖出来并自动记下的需求细节，按最近更新排序'],
@@ -2441,10 +2445,11 @@ function go(t){
     点进去 hidden 永远摘不掉、页面全白（老板反馈「进去啥也没有」）。 */
  /* 2026-10-21：随页面下线移除 speech/lab/data（stream 保留，只是入口降入设置）。
     新增页面时**必须**把 key 加进这个列表 —— 这里是控制 section 显隐的唯一入口。 */
- ['work','needs','hist','sess','demand','cplt','acts','hanging','kb','coach','pv','clawbot','update','stream','sec','auto','aftier','sync','model','ai','big'].forEach(function(k){
+ ['work','upstream','needs','hist','sess','demand','cplt','acts','hanging','kb','coach','pv','clawbot','update','stream','sec','auto','aftier','sync','model','ai','big'].forEach(function(k){
    var el=document.getElementById('t-'+k);if(el)el.className=(k===t?'':'hidden');});
  var ti=TITLES[t]||[t,''];document.getElementById('ttl').textContent=ti[0];document.getElementById('tsub').textContent=ti[1];
  if(t==='work')renderWork();
+ if(t==='upstream')loadUpstream();
  if(t==='hist')loadHist();
  if(t==='demand')loadDemand();
  if(t==='cplt')loadCplt();
@@ -5633,7 +5638,7 @@ var DOMAINS=[
        go() 列表里也保留，排查时能打开）。 */
  /* 悬空款 2026-10-26 停用（扫描命中的都是未支付关单，仍需人工核对到账）；
     页面与接口保留，需要时 go('hanging') 仍可打开。 */
- {id:'ops',name:'工作台',  def:'work', tabs:['work','cplt','sess','demand','hist','ai']},
+ {id:'ops',name:'工作台',  def:'work', tabs:['work','upstream','cplt','sess','demand','hist','ai']},
  {id:'ai', name:'AI 训练',def:'kb',   tabs:['kb','coach']},
  /* ⚠️ stream（会话流水）2026-10-25 老板要求隐藏：
     它是 AI 每一轮的调试流水，对老板没用（他点开总是空的），
@@ -7164,6 +7169,220 @@ function uiBoot(){
  window.addEventListener('scroll',function(){if(__ddW)ddClose();},true);
  return true;}
 
+/* ===== v5.9 上游售后清单 =====
+   口径（店主 2027-01-02 10:55）：软件类激活码默认直接明文显示、一键复制输出完整明文；
+   查看仅限值守台登录会话；复制/标记/导入/生成/确认等动作需登录+操作口令。
+   明文只在内存/DOM/剪贴板，操作口令只缓存在 JS 内存（__upOp），绝不进 URL/localStorage/日志。 */
+var __upDay='',__upView=null,__upOp='';
+function upDom(id){return String(id==null?'':id).replace(/[^A-Za-z0-9_\-]/g,'_');}
+function upPill(t,k){return '<span class="pill'+(k?' '+k:'')+'">'+S(t)+'</span>';}
+function upOpts(list,cur){
+ var out=[],arr=list||[];
+ for(var i=0;i<arr.length;i++){
+  var x=arr[i]||{};
+  out.push('<option value="'+S(x.v)+'"'+(String(x.v)===String(cur)?' selected':'')+'>'+S(x.t)+'</option>');
+ }
+ return out.join('');
+}
+async function upNeedOp(what){
+ if(__upOp)return __upOp;
+ var p=await opGate(what);
+ if(p)__upOp=p;
+ return p||'';
+}
+async function upApi(path,body,what){
+ var op=await upNeedOp(what);
+ if(!op)return null;
+ var b=body||{};b.ops_pass=op;
+ var r;
+ try{r=await api(path,b);}catch(e){toast((e&&e.message)||'请求失败','err');return null;}
+ if(r&&r.ops_denied){__upOp='';toast(r.detail||'操作口令未通过','err');}
+ else if(r&&!r.ok){if(/口令|锁定/.test(String(r.detail||'')))__upOp='';}
+ return r;
+}
+async function upCheck(day,silent){
+ day=day||__upDay;
+ try{
+  var r=await api('/api/upstream/check',{day:day,force:false});
+  if(r&&r.ok){if(!silent)toast(r.detail||'已核对','ok');await loadUpstream(false);}
+  else if(!silent){toast((r&&r.detail)||'核对未执行','wn');}
+ }catch(e){if(!silent)toast('核对失败，请稍后重试','err');}
+}
+function upCheckNow(){upCheck(__upDay,false);}
+async function loadUpstream(autoCheck){
+ var sec=document.getElementById('t-upstream');if(!sec)return;
+ if(!__upView&&!sec.innerHTML)sec.innerHTML='<div class="card"><div class="sub">正在读取上游售后清单…</div></div>';
+ var q=__upDay?('?day='+encodeURIComponent(__upDay)):'';
+ var d;
+ try{d=await api('/api/upstream/view'+q);}catch(e){sec.innerHTML='<div class="card">读取失败：'+S((e&&e.message)||'网络异常')+'</div>';return;}
+ if(!d||!d.ok){sec.innerHTML='<div class="card">'+S((d&&d.detail)||'读取上游清单失败')+'</div>';return;}
+ __upView=d;
+ if(d.day)__upDay=d.day;
+ upPaint(d);
+ if(autoCheck!==false&&d.exists&&d.stale){upCheck(d.day,true);}
+}
+function upPickDay(day){__upDay=String(day||'').trim();loadUpstream(true);}
+function upItemHtml(it,view,canMark){
+ var id=it.id||'',did=upDom(id),st=it.state||{};
+ var lv=(st.level==='dn'||st.level==='wn'||st.level==='ok')?st.level:'';
+ var bd=(st.level==='dn'?'border-left:3px solid var(--dn);':(st.level==='wn'?'border-left:3px solid var(--wn);':''));
+ var mk='',ms=it.mall_status||'unknown';
+ if(ms==='abnormal')mk='dn';else if(ms==='refunded_to_balance')mk='ok';else if(ms==='not_refunded')mk='wn';
+ var h=[];
+ h.push('<div class="card" style="margin-bottom:8px;'+bd+'" data-upcard="'+S(id)+'">');
+ h.push('<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">');
+ h.push('<b>'+S(it.goods_name||'（未命名商品）')+'</b>');
+ h.push(upPill(it.aftersale_cn||'退款类',''));
+ h.push(upPill(it.upstream_cn||'待处理',lv));
+ h.push(upPill(it.mall_cn||'未核对',mk));
+ if(st.label)h.push(upPill(st.label,lv));
+ h.push('</div>');
+ h.push('<div class="sub" style="margin-top:6px">订单尾号 '+S(it.ordersn_tail||'----')+' · 实付 '+S(it.total_price||'-')+' · 支付 '+(it.pay_at?S(it.pay_at):'未知')+(it.age_h!=null?(' · 下单距今 '+S(it.age_h)+' 小时'):'')+'</div>');
+ if(it.plain)h.push('<div style="margin-top:8px"><span class="sub">激活码 </span><code id="up_code_'+did+'" style="word-break:break-all">'+S(it.plain)+'</code></div>');
+ else h.push('<div class="sub" style="margin-top:8px;color:var(--dn)">激活码解密失败（请到商城后台核对；该上游整段复制已被禁止，防漏码）</div>');
+ if(st.hint)h.push('<div class="sub" style="margin-top:6px'+(st.level==='dn'?';color:var(--dn)':(st.level==='wn'?';color:var(--wn)':''))+'">'+S(st.hint)+'</div>');
+ var raw=it.mall_raw_view||{},rb=[];
+ if(raw.status!==undefined&&raw.status!=='')rb.push('status='+raw.status+(raw.status_text?('（'+raw.status_text+'）'):''));
+ if(raw.has_back_money!==undefined&&raw.has_back_money!=='')rb.push('has_back_money='+raw.has_back_money);
+ if(raw.update_time)rb.push('update_time='+raw.update_time);
+ if(raw.recharge_hints)rb.push('recharge_hints='+String(raw.recharge_hints).slice(0,80));
+ if(raw.error)rb.push('错误：'+raw.error);
+ if(rb.length)h.push('<div class="sub" style="margin-top:4px;font-size:12px">商城：'+S(rb.join(' · '))+'</div>');
+ if(it.mall_reason)h.push('<div class="sub" style="margin-top:4px'+(ms==='abnormal'?';color:var(--dn)':'')+'">核对：'+S(it.mall_reason)+'</div>');
+ if(it.exclude_reason)h.push('<div class="sub" style="margin-top:4px;color:var(--tx0)">说明：'+S(it.exclude_reason)+'</div>');
+ if(canMark){
+  h.push('<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">');
+  h.push('<select id="up_st_'+did+'" title="上游处理结果">'+upOpts(view.states,it.upstream_status||'pending')+'</select>');
+  h.push('<select id="up_af_'+did+'" title="售后类型">'+upOpts(view.af_types,it.aftersale_type||'refund')+'</select>');
+  h.push('<input id="up_note_'+did+'" placeholder="备注（不受理必填）" value="'+S(it.upstream_note||'')+'" style="min-width:170px">');
+  h.push('<button class="btn sm" data-id="'+S(id)+'" onclick="upMark(this)">保存标记</button>');
+  if(it.group==='normal')h.push('<button class="btn sm" data-id="'+S(id)+'" onclick="upExclude(this)">移出清单</button>');
+  h.push('</div>');
+ }
+ h.push('</div>');
+ return h.join('');
+}
+function upGroupHtml(g,d){
+ var body=[],items=g.items||[];
+ if(g.kind==='supplier'){
+  if(d.status==='confirmed'){
+   body.push('<div style="margin-bottom:8px"><button class="btn pri" data-day="'+S(d.day)+'" data-supplier="'+S(g.title)+'" onclick="upCopy(this)">一键复制给 '+S(g.title)+'（激活码现取）</button></div>');
+  }else{
+   body.push('<div class="sub" style="margin-bottom:8px">本批还是草稿：请先核对并点上方「确认本批清单」，确认后才允许复制给上游。</div>');
+  }
+ }
+ for(var i=0;i<items.length;i++)body.push(upItemHtml(items[i],d,g.kind!=='excluded'));
+ var xr=g.excluded_rows||[];
+ if(xr.length){
+  body.push('<div style="margin-top:6px">');
+  for(var j=0;j<xr.length;j++){
+   var x=xr[j]||{};
+   body.push('<div class="sub" style="padding:4px 0;border-top:1px dashed var(--bd)">'+S(x.goods_name||'（未命名商品）')+' · 订单 '+(x.order_id?('尾号 '+S(String(x.order_id).slice(-4))):'未关联')+' · '+S(x.exclude_reason||'不进清单')+'</div>');
+  }
+  body.push('</div>');
+ }
+ return card(g.title||g.key||'分组','共 '+S(g.count||0)+' 条',body.join(''));
+}
+function upPaint(d){
+ var sec=document.getElementById('t-upstream');if(!sec)return;
+ var c=d.counts||{},by=c.by_supplier||{},h=[];
+ h.push('<div class="card">');
+ h.push('<div class="hd"><h2>上游售后清单</h2><span class="m">'+(d.exists?(d.status==='confirmed'?'已确认':'草稿待确认'):'今晚无新增')+'</span></div>');
+ h.push('<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px">');
+ h.push('<label class="sub">日期 <input type="date" id="up_day" value="'+S(d.day||'')+'" onchange="upPickDay(this.value)"></label>');
+ h.push('<button class="btn sm" onclick="loadUpstream()">刷新视图</button>');
+ h.push('<button class="btn sm" onclick="upCheckNow()">只读核对商城</button>');
+ h.push('<button class="btn sm" onclick="upImport()">导入客服草稿</button>');
+ h.push('<button class="btn sm" onclick="upGenerate()">只读生成建议草稿</button>');
+ if(d.exists)h.push('<button class="btn sm pri" onclick="upConfirm()">确认本批清单</button>');
+ h.push('</div>');
+ var days=d.days||[];
+ if(days.length){
+  h.push('<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px"><span class="sub">历史批次：</span>');
+  for(var i=0;i<Math.min(days.length,14);i++){
+   h.push('<button class="btn sm'+(days[i]===d.day?' pri':'')+'" data-day="'+S(days[i])+'" onclick="upPickDay(this.dataset.day)">'+S(days[i])+'</button>');
+  }
+  h.push('</div>');
+ }
+ if(d.exists){
+  h.push('<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">');
+  h.push(upPill('可发上游 '+S(c.total||0),'ok'));
+  h.push(upPill('翠花姐姐 '+S(by['翠花姐姐']||0),''));
+  h.push(upPill('麦克 '+S(by['麦克']||0),''));
+  if(c.old)h.push(upPill('超 7 天老单 '+S(c.old),'wn'));
+  if(c.pending_channel)h.push(upPill('待确认渠道 '+S(c.pending_channel),'wn'));
+  if(c.excluded)h.push(upPill('排除 '+S(c.excluded),''));
+  h.push('</div>');
+  var meta=[];
+  meta.push('来源：'+(d.source==='generated'?'服务端只读建议草稿':'客服草稿导入'));
+  if(d.batch_at)meta.push('批次基准：'+d.batch_at);
+  meta.push('最近核对：'+(d.checked_at||'未核对'));
+  if(d.confirmed_at)meta.push('确认：'+(d.confirmed_by||'')+' '+d.confirmed_at);
+  h.push('<div class="sub" style="margin-top:8px">'+S(meta.join(' · '))+'</div>');
+ }
+ var rm=d.reminder;
+ if(rm&&typeof rm==='object'){
+  h.push('<div class="sub" style="margin-top:4px">今日 22:00 短提醒：'+(rm.ok?('已发送 '+S(rm.at||'')):'发送失败，将在 22 点窗口内重试')+'</div>');
+ }else if(d.day){
+  h.push('<div class="sub" style="margin-top:4px">今日 22:00 短提醒：未发送（22:00–22:09 触发；只发条数/上游+直达链接，不贴清单）</div>');
+ }
+ h.push('<div class="sub" style="margin-top:6px">阈值：待上游 ≥24h 黄 / ≥48h 红；已退款待同步、已回码待交付 ≥2h 黄 / ≥24h 红；异常即时红。页面只核对展示，绝不自动改单/退款/改卡。</div>');
+ h.push('</div>');
+ if(!d.exists){
+  h.push('<div class="card"><div class="eno">今晚无新增上游售后（不生成空清单）</div><div class="sub" style="margin-top:8px;text-align:center">可导入客服草稿，或只读生成建议草稿后人工核对确认；22:00 短提醒仍会正常发送。</div></div>');
+ }else{
+  var gs=d.groups||[];
+  if(!gs.length)h.push('<div class="card"><div class="sub">本批没有可展示条目。</div></div>');
+  for(var gi=0;gi<gs.length;gi++)h.push(upGroupHtml(gs[gi],d));
+ }
+ sec.innerHTML=h.join('');
+}
+async function upMark(el){
+ var id=el.dataset.id,did=upDom(id);
+ var st=document.getElementById('up_st_'+did),af=document.getElementById('up_af_'+did),nt=document.getElementById('up_note_'+did);
+ var r=await upApi('/api/upstream/mark',{day:__upDay,id:id,upstream_status:st?st.value:'',aftersale_type:af?af.value:'',note:nt?nt.value:''},'保存上游处理标记');
+ if(r&&r.ok){toast(r.detail||'已保存','ok');loadUpstream(false);}
+ else if(r)toast(r.detail||'保存失败','err');
+}
+async function upExclude(el){
+ var id=el.dataset.id;
+ if(!await ask('移出后该条不进入复制给上游的清单，但记录仍保留在排除项里可回看。',{title:'移出本批清单',ok:'移出'}))return;
+ var r=await upApi('/api/upstream/exclude',{day:__upDay,id:id,reason:'手动移出清单'},'移出本批清单');
+ if(r&&r.ok){toast(r.detail||'已移出','ok');loadUpstream(false);}
+ else if(r)toast(r.detail||'操作失败','err');
+}
+async function upCopy(el){
+ var sup=el.dataset.supplier,day=el.dataset.day||__upDay;
+ if(!navigator.clipboard||!navigator.clipboard.writeText){toast('当前浏览器不支持剪贴板写入，请用 HTTPS 打开后再试','err');return;}
+ if(!await ask('将按固定纯文本格式复制「'+sup+'」清单（完整明文激活码）。激活码只写入剪贴板：不落盘、不进日志、不进分享链接。请确认已核对无误。',{title:'复制给 '+sup,ok:'复制清单'}))return;
+ var r=await upApi('/api/upstream/copy',{day:day,supplier:sup},'复制清单给 '+sup);
+ if(!r||!r.ok){if(r)toast(r.detail||'复制失败','err');return;}
+ try{await navigator.clipboard.writeText(r.text);toast('已复制给 '+sup+' 清单 '+r.count+' 条（请直接粘贴给上游）','ok');}
+ catch(e){toast('写入剪贴板失败，请检查浏览器权限后重试','err');}
+}
+async function upImport(){
+ var t=await askText('',{title:'导入客服草稿',sub:'格式：上游名 / 空行 / 产品名 / 每行一个激活码；不同产品之间空行。草稿原文不会保存。',ok:'下一步：校验并导入',ph:'翠花姐姐\n\n产品名称\n激活码1\n激活码2'});
+ if(t==null||!String(t).trim())return;
+ var r=await upApi('/api/upstream/import',{day:__upDay,text:String(t)},'导入上游售后草稿');
+ if(r&&r.ok){toast(r.detail||'已导入','ok');loadUpstream(false);}
+ else if(r){
+  var errs=(r.errors||[]).join('\n');
+  if(errs)await ask(errs,{title:'草稿未通过校验（整批未保存）',ok:'知道了'});
+  else toast(r.detail||'导入失败','err');
+ }
+}
+async function upGenerate(){
+ if(!await ask('将只读扫描未结投诉，按规则生成今日建议草稿（仅草稿，不会发送给任何上游）。\n排除：已退款/已取消/不退不换（天卡/活动码/周卡等）/自营定制/已发过；渠道不明会单列「待店主确认」不猜渠道。',{title:'只读生成建议草稿',ok:'开始只读生成'}))return;
+ var r=await upApi('/api/upstream/generate',{day:__upDay},'只读生成建议草稿');
+ if(r&&r.ok){toast(r.detail||'已生成建议草稿','ok');loadUpstream(false);}
+ else if(r)toast(r.detail||'生成失败','err');
+}
+async function upConfirm(){
+ if(!await ask('确认前会只读回读商城订单信息，剔除已退款/已结单/重复项（不会改单、不会退款）。确认后本批才允许复制给上游。',{title:'确认本批上游清单',ok:'确认本批'}))return;
+ var r=await upApi('/api/upstream/confirm',{day:__upDay},'确认本批上游清单');
+ if(r&&r.ok){toast(r.detail||'已确认本批清单','ok');loadUpstream(false);}
+ else if(r)toast(r.detail||'确认失败','err');
+}
 applySkin();initSide();initSkel();uiBoot();loadMe();/* 2026-10-21：数据大屏作为**默认首页**（老板要求）。
    仍保留"记住上次停留位置"——他点去处理台后刷新会回到处理台，不打断工作流；
    但**首次进入/没记录过**时直接进大屏。 */
@@ -7173,6 +7392,11 @@ go(lsGet('lastTab','big'));refresh();
  var cid=+m[1];if(!(cid>0))return;
  try{history.replaceState(null,'','/');}catch(e){}
  go('cplt');__cplt.pin=cid;__cplt.q='';__cplt.st=0;__cplt.flt='';__cplt.page=1;__cplt.id=cid;loadCplt();
+}catch(e){}})();
+/* v5.9：上游售后清单专页落地 /upstream-list → 切到对应页（22:00 短提醒/免密直链直达） */
+(function(){try{if((location.pathname||'').replace(/\/+$/,'')!=='/upstream-list')return;
+ try{history.replaceState(null,'','/');}catch(e){}
+ if(__tab==='upstream')loadUpstream();else go('upstream');
 }catch(e){}})();
 __poll=setInterval(refresh,15000);sseStart();opsOpen(lsGet('opsOpen',0)?1:0);opsPaint();
 setTimeout(function(){if(!__lastAt&&!__err){paintSvcFooter(null,'首次检查超时');}},12000);
