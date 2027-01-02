@@ -53,3 +53,4 @@ jobs:
           python dev/_test_sla_engine.py
           python dev/_test_complaint_agent.py
           python dev/_test_soothe.py
+          python dev/_test_upstream_list.py

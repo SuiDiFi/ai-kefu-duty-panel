@@ -483,6 +483,27 @@ def main():
         log("  TODO uid=%s waited=%smin status=%s assignee=%s stage=%s reason=%s msg=%s"
             % (it["uid"], it["waited_min"], it.get("status"), it.get("assignee") or "-",
                it.get("escalate_level"), it["reason"] or "-", it["user_msg"] or "-"))
+    # v5.9 上游售后清单：挂现有 kefu-duty.timer（每 10 分钟）做当日批次低频只读核对 + 22:00 短提醒。
+    # 任何异常只记日志，不影响原值班扫描；日志不输出卡密/清单正文。
+    try:
+        import panel_upstream as _pu
+        _pres = _pu.tick(dry_run=args.dry_run)
+        _pc = _pres.get("checked") or {}
+        if _pc:
+            if _pc.get("dry_run"):
+                log("upstream check: [dry-run] day=%s" % _pc.get("day"))
+            elif _pc.get("ok"):
+                log("upstream check: day=%s checked=%s at=%s" % (_pc.get("day"), _pc.get("checked"), _pc.get("at")))
+            elif not _pc.get("cooldown"):
+                log("upstream check skipped: %s" % str(_pc.get("detail") or _pc.get("error") or "-")[:80])
+        _pr = _pres.get("reminder") or {}
+        if _pr:
+            if _pr.get("dry_run"):
+                log("upstream reminder: [dry-run] day=%s count=%s" % (_pr.get("day"), (_pr.get("summary") or {}).get("total", 0)))
+            else:
+                log("upstream reminder: day=%s ok=%s count=%s" % (_pr.get("day"), _pr.get("ok"), _pr.get("count", 0)))
+    except Exception as e:
+        log("upstream hook fail: %s" % str(e)[:120])
 
 
 if __name__ == "__main__":
